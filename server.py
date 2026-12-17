@@ -9,7 +9,9 @@ These try a tool without MCP, and do change Goodreads once you confirm:
 python server.py update <book_id> <page>
 python server.py rate <book_id> <rating> [review]
 python server.py finish <book_id> [rating] [review]
-python server.py shelve <book_id> to-read|currently-reading|read|did-not-finish
+python server.py shelve <book_id> to-read|currently-reading|read|did-not-finish <words>
+python server.py remove <book_id> <words>
+(<words> are what to search for to find the book, such as its title)
 
 python server.py           run the MCP server (your MCP client does this)
 """
@@ -320,6 +322,8 @@ SEARCH_JS = r"""() => [...document.querySelectorAll("li .Book")].map(book => {
     const digits = name => text(name).replace(/\D/g, "");
     const href = book.querySelector("a[href*='/book/show/']")?.getAttribute("href") ?? "";
     const shelf = book.querySelector("button[aria-label^='Shelved as']");
+    const stars = book.querySelector(".BookRatingStars [aria-label^='Rating ']");
+    const unrated = book.querySelector(".QuarterStarRatingTrigger--unrated");
     return {
         book_id: href.match(/\/book\/show\/(\d+)/)?.[1] ?? "",
         title: text("book-item-title"),
@@ -329,8 +333,35 @@ SEARCH_JS = r"""() => [...document.querySelectorAll("li .Book")].map(book => {
         published: text("book-item-publication-year").match(/\d{4}/)?.[0] ?? "",
         editions: digits("book-item-editions-count"),
         my_shelf: shelf?.getAttribute("aria-label").match(/'(.+?)'/)?.[1] ?? "",
+        my_rating: unrated ? ""
+            : stars?.getAttribute("aria-label").match(/[\d.]+/)?.[0] ?? "rated",
     };
 })"""
+
+# Books from recent searches, so a change can be previewed without opening Chrome.
+# The page is always checked again before anything is clicked.
+found_books = {}
+FOUND_SECONDS = 15 * 60
+
+
+async def open_search(tab, query):
+    """Search Goodreads and return the results, in the order they are on the page."""
+    await tab.goto(
+        f"{HOME_URL}search?{urlencode({'q': query})}", wait_until="domcontentloaded"
+    )
+    try:
+        await tab.wait_for_selector("li .Book", timeout=15_000)
+    except PlaywrightTimeout:
+        DEBUG_HTML.write_text(await tab.content(), encoding="utf-8")
+        raise RuntimeError(
+            f"No results were found for '{query}', or the page couldn't be read. "
+            f"Try other words. The page was saved to {DEBUG_HTML}."
+        ) from None
+    await tab.wait_for_timeout(4_000)  # The user's own shelves load afterwards.
+    books = await tab.evaluate(SEARCH_JS)
+    for book in books:
+        found_books[book["book_id"]] = {**book, "found_at": time.time()}
+    return books
 
 
 @mcp.tool(annotations=READ_ONLY, structured_output=False)
@@ -341,25 +372,13 @@ async def search_books(query: str) -> str:
     they want to add. For books already on a shelf, get_shelf is better.
 
     Returns up to 20 results as CSV: book_id, title, author, avg_rating, ratings (how
-    many), published, editions, and my_shelf (the user's shelf, if it's on one).
+    many), published, editions, my_shelf (the user's shelf, if it's on one) and my_rating.
     Columns are left out when empty for every result. The same title can belong to
     different books, so check the author, and ask the user if it's not clear which one
     they mean.
     """
     async with browser_lock, browser_page() as tab:
-        await tab.goto(
-            f"{HOME_URL}search?{urlencode({'q': query})}", wait_until="domcontentloaded"
-        )
-        try:
-            await tab.wait_for_selector("li .Book", timeout=15_000)
-        except PlaywrightTimeout:
-            DEBUG_HTML.write_text(await tab.content(), encoding="utf-8")
-            raise RuntimeError(
-                f"No results were found for '{query}', or the page couldn't be read. "
-                f"Try other words. The page was saved to {DEBUG_HTML}."
-            ) from None
-        await tab.wait_for_timeout(4_000)  # The user's own shelves load afterwards.
-        books = await tab.evaluate(SEARCH_JS)
+        books = await open_search(tab, query)
     return f"{len(books)} results for '{query}'\n\n{to_csv(books)}"
 
 
@@ -749,31 +768,121 @@ SHELF_NAMES = {
 }
 
 
-async def open_book_page(tab, book_id):
-    """Open a book's page. Returns its title, its shelf and the shelf menu's button."""
+def shelf_button(area):
+    """The button that shows a book's shelf. It is only there for shelved books."""
+    return area.locator("button[aria-label^='Shelved as']:visible").first
+
+
+async def read_shelf(area):
+    button = shelf_button(area)
+    if not await button.count():
+        return ""
+    return re.search(r"'(.+?)'", await button.get_attribute("aria-label"))[1]
+
+
+async def open_book(tab, book_id, query):
+    """Show a book with its shelf button, in the search results if it's there.
+
+    Returns its details and the part of the page that holds its buttons.
+    """
+    try:
+        books = await open_search(tab, query)
+    except RuntimeError:
+        books = []
+    for position, book in enumerate(books):
+        if book["book_id"] == str(book_id):
+            return book, tab.locator("li .Book").nth(position)
+
+    # Search may show another edition, so use the book's own page instead.
     await open_page(tab, f"{HOME_URL}book/show/{book_id}", "h1")
     await tab.wait_for_timeout(5_000)  # The user's own shelf loads afterwards.
     title = (await tab.title()).split(" | Goodreads")[0].strip()
-    shelved = tab.locator("button[aria-label^='Shelved as']:visible").first
-    if await shelved.count():
-        label = await shelved.get_attribute("aria-label")
-        return title, re.search(r"'(.+?)'", label)[1], shelved
-    # The arrow next to "Want to Read". It opens the menu without saving anything.
-    arrow = tab.locator(
-        "button[aria-label*='choose a shelf for this book' i]:visible"
-    ).first
-    if await arrow.count():
-        return title, None, arrow
-    DEBUG_HTML.write_text(await tab.content(), encoding="utf-8")
-    raise RuntimeError(
-        f"No shelf button was found for {title}. The user may need to run "
-        f"'python server.py login'. The page was saved to {DEBUG_HTML}."
+    shelf = await read_shelf(tab)
+    return {"title": title, "author": "", "my_shelf": shelf, "my_rating": "rated"}, tab
+
+
+def describe(book):
+    return f"{book['title']} by {book['author']}" if book["author"] else book["title"]
+
+
+async def ready_to_click(tab, area, choice):
+    """Open the shelf menu if it's needed, and return the button that saves choice.
+
+    choice is a shelf's name, or None to remove the book.
+    """
+    shelved = await read_shelf(area)
+    try:
+        if choice == "Want to Read" and not shelved:
+            button = area.locator(
+                "button[aria-label*='shelve book as want to read' i]:visible"
+            ).first
+        else:
+            # The arrow opens the menu for books that aren't shelved, without saving.
+            arrow = area.locator(
+                "button[aria-label*='choose a shelf for this book' i]:visible"
+            ).first
+            await (shelf_button(area) if shelved else arrow).click(timeout=10_000)
+            menu = tab.locator("[role=dialog] .WTRStepShelving")
+            button = (
+                menu.get_by_role("button", name=choice, exact=True) if choice
+                else menu.locator(".WTRStepShelving__removeButton button")
+            )
+        await button.click(trial=True, timeout=10_000)  # Check it can be clicked.
+    except PlaywrightTimeout:
+        DEBUG_HTML.write_text(await tab.content(), encoding="utf-8")
+        raise RuntimeError(
+            "The shelf buttons look different than expected. Nothing was changed. The "
+            f"page was saved to {DEBUG_HTML}."
+        ) from None
+    return button
+
+
+async def save_shelf(tab, area, book, book_id, choice):
+    """Click the button for choice and wait for the book to show its new shelf."""
+    unclear = (
+        f"The change to {describe(book)} was sent, but it's unclear whether Goodreads "
+        "saved it. Do not try again. Ask the user to check Goodreads."
     )
+    button = await ready_to_click(tab, area, choice)
+    forget(HOME, "currently-reading", "to-read", "read")
+    found_books.pop(str(book_id), None)
+    shelf = ""
+    try:
+        await button.click(timeout=5_000)
+        if choice is None:
+            # Goodreads asks "are you sure?". The user has already agreed.
+            sure = (
+                tab.locator("[role=dialog] button:visible")
+                .filter(has_text=re.compile(r"^\s*(yes|remove|confirm|delete)\b", re.I))
+                .filter(has_not_text=re.compile("remove from my shelf", re.I))
+            )
+            await sure.last.click(timeout=10_000)
+        for _ in range(20):
+            await tab.wait_for_timeout(500)
+            shelf = await read_shelf(area)
+            if shelf.lower() == (choice or "").lower():
+                await tab.wait_for_timeout(2_000)  # Let Goodreads finish saving.
+                return
+        DEBUG_HTML.write_text(await tab.content(), encoding="utf-8")
+    except PlaywrightError:
+        raise RuntimeError(unclear) from None
+    raise RuntimeError(
+        f"{unclear} The page still shows {shelf or 'no shelf'}, and was saved to "
+        f"{DEBUG_HTML}."
+    )
+
+
+def recently_found(book_id):
+    book = found_books.get(str(book_id))
+    if book and book["found_at"] > time.time() - FOUND_SECONDS:
+        return book
+    return None
 
 
 @mcp.tool(annotations=CHANGES_ACCOUNT)
 async def set_shelf(
     book_id: int,
+    query: str,
     shelf: Literal["to-read", "currently-reading", "read", "did-not-finish"],
     confirmed: bool = False,
 ) -> str:
@@ -781,10 +890,12 @@ async def set_shelf(
 
     "to-read" is Want to Read. Use it when the user wants to remember a book for later.
     Use "read" only for books they finished in the past: if they just finished a book
-    they were reading, use finish_book. This can't remove a book from all shelves.
+    they were reading, use finish_book. To take a book off every shelf, use
+    remove_from_shelves.
 
-    Get book_id from search_books, or from get_shelf if it's already on a shelf. If more
-    than one book could match, ask which one they mean.
+    Get book_id from search_books, and pass the same query here. If the book came from
+    get_shelf, use its title and author as the query; there is no need to search first.
+    If more than one book could match, ask the user which one they mean.
 
     The first call usually saves nothing and returns a preview. Show it to the user,
     and only once they agree, call again with the same values and confirmed=true.
@@ -792,59 +903,98 @@ async def set_shelf(
     unclear, do not call again: tell the user to check Goodreads.
     """
     name = SHELF_NAMES[shelf]
-    async with browser_lock, browser_page() as tab:
-        title, before, menu_button = await open_book_page(tab, book_id)
-        current = (before or "").lower()
-        if current == name.lower():
-            return f"{title} is already on {before}. Nothing was changed."
 
+    def preview(book):
+        """Return what to tell the user first, or None to go ahead."""
+        before = book["my_shelf"]
+        if before.lower() == name.lower():
+            return f"{describe(book)} is already on {before}. Nothing was changed."
         change = (book_id, "shelf", name, before)
-        leaves_read = current == "read"
-        if (ask_before_changes() or leaves_read) and not (
+        leaves_read = before.lower() == "read"
+        if not (ask_before_changes() or leaves_read) or (
             confirmed and change in previews
         ):
-            previews.add(change)
-            return (
-                f"NOT SAVED YET. {title}: {before or 'not on a shelf'} -> {name}. "
-                + ("The user has already READ this book, so point that out. "
-                   if leaves_read else "")
-                + "Ask the user to confirm. If they'd rather not be asked each time, "
-                "they can run 'python server.py ask off' themselves."
+            return None
+        previews.add(change)
+        return (
+            f"NOT SAVED YET. {describe(book)}: {before or 'not on a shelf'} -> {name}. "
+            + ("The user has already READ this book, so point that out. "
+               if leaves_read else "")
+            + "Ask the user to confirm. If they'd rather not be asked each time, "
+            "they can run 'python server.py ask off' themselves."
+        )
+
+    book = recently_found(book_id)
+    if book and (message := preview(book)):
+        return message
+    async with browser_lock, browser_page() as tab:
+        book, area = await open_book(tab, book_id, query)
+        if message := preview(book):
+            return message
+        previews.discard((book_id, "shelf", name, book["my_shelf"]))
+        await save_shelf(tab, area, book, book_id, name)
+    return f"Saved. {describe(book)}: {book['my_shelf'] or 'not on a shelf'} -> {name}"
+
+
+@mcp.tool(annotations=CHANGES_ACCOUNT)
+async def remove_from_shelves(book_id: int, query: str, confirmed: bool = False) -> str:
+    """Remove a book from the user's Goodreads books completely.
+
+    This PERMANENTLY deletes their rating, review, notes and reading dates for it. Use
+    it only when the user clearly asks to remove a book. To move a book to another
+    shelf, or if they gave up on it, use set_shelf.
+
+    Get book_id from search_books, and pass the same query here. If the book came from
+    get_shelf, use its title and author as the query; there is no need to search first.
+    If more than one book could match, ask the user which one they mean.
+
+    The first call never removes anything. It returns a preview, even if the user has
+    turned off being asked. Show it to the user, and only once they agree, call again
+    with confirmed=true. Never set confirmed without the user's answer to that preview.
+    If the result is unclear, do not call again: tell the user to check Goodreads.
+    """
+    def preview(book, loses):
+        previews.add((book_id, "remove", book["my_shelf"]))
+        return (
+            f"NOT REMOVED YET. {describe(book)} would be removed from "
+            f"{book['my_shelf']}. This can't be undone. {loses}\nShow the user all of "
+            "this and ask them to confirm."
+        )
+
+    def nothing_to_lose(book):
+        # Unrated books waiting to be read rarely have a review, so don't look for one.
+        return book["my_shelf"] == "Want to Read" and not book["my_rating"]
+
+    unrated = "It has no rating. Any review or notes would also be deleted."
+    book = recently_found(book_id)
+    if book and nothing_to_lose(book) and not (
+        confirmed and (book_id, "remove", book["my_shelf"]) in previews
+    ):
+        return preview(book, unrated)
+
+    async with browser_lock, browser_page() as tab:
+        book, area = await open_book(tab, book_id, query)
+        if not book["my_shelf"]:
+            return f"{describe(book)} isn't on any shelf. Nothing was changed."
+        change = (book_id, "remove", book["my_shelf"])
+        if not (confirmed and change in previews):
+            if nothing_to_lose(book):
+                return preview(book, unrated)
+            mine = await read_review_page(tab, book_id)
+            return preview(
+                book,
+                f"Rating that would be deleted: {mine['rating'] or 'none'}. Review that "
+                f"would be deleted: {mine['review'] or 'none'}. Notes and reading dates "
+                "would also be deleted.",
             )
         previews.discard(change)
-
-        try:
-            await menu_button.click(timeout=10_000)
-            choice = tab.locator("[role=dialog] .WTRStepShelving").get_by_role(
-                "button", name=name, exact=True
-            )
-            await choice.click(trial=True, timeout=10_000)  # Check it can be clicked.
-        except PlaywrightTimeout:
-            raise RuntimeError(
-                "The shelf menu looks different than expected. Nothing was changed."
-            ) from None
-
-        forget(HOME, "currently-reading", "to-read", "read")
-        unclear = (
-            f"The change to {title} was sent, but it's unclear whether Goodreads saved "
-            "it. Do not try again. Ask the user to check Goodreads."
-        )
-        try:
-            await choice.click(timeout=5_000)
-            await tab.wait_for_timeout(4_000)
-            _, after, _ = await open_book_page(tab, book_id)
-        except (PlaywrightError, RuntimeError):
-            raise RuntimeError(unclear) from None
-
-    if (after or "").lower() != name.lower():
-        raise RuntimeError(f"{unclear} It now shows {after or 'no shelf'}.")
-    return f"Saved. {title}: {before or 'not on a shelf'} -> {after}"
-
+        await save_shelf(tab, area, book, book_id, None)
+    return f"Removed. {describe(book)} was on {book['my_shelf']}."
 
 async def try_tool(tool, **arguments):
     try:
         print(await tool(**arguments))
-        if previews and input("Save this? [y/N] ").strip().lower() == "y":
+        if previews and input("Go ahead? [y/N] ").strip().lower() == "y":
             print(await tool(**arguments, confirmed=True))
     except RuntimeError as error:
         sys.exit(f"FAILED: {error}")
@@ -901,6 +1051,12 @@ if __name__ == "__main__":
             rating=float(rating) if rating else None,
             review=review,
         ))
+    elif sys.argv[1:2] == ["remove"] and len(sys.argv) > 3:
+        asyncio.run(try_tool(
+            remove_from_shelves,
+            book_id=int(sys.argv[2]),
+            query=" ".join(sys.argv[3:]),
+        ))
     elif sys.argv[1:] in (["ask", "on"], ["ask", "off"]):
         SETTINGS_FILE.write_text(
             json.dumps({"ask_before_changes": sys.argv[2] == "on"}), encoding="utf-8"
@@ -908,9 +1064,12 @@ if __name__ == "__main__":
         print(f"Asking before changes is {sys.argv[2]}.")
     elif sys.argv[1:2] == ["search"] and len(sys.argv) > 2:
         asyncio.run(try_tool(search_books, query=" ".join(sys.argv[2:])))
-    elif sys.argv[1:2] == ["shelve"] and sys.argv[3:] and sys.argv[3] in SHELF_NAMES:
+    elif sys.argv[1:2] == ["shelve"] and sys.argv[4:] and sys.argv[3] in SHELF_NAMES:
         asyncio.run(try_tool(
-            set_shelf, book_id=int(sys.argv[2]), shelf=sys.argv[3]
+            set_shelf,
+            book_id=int(sys.argv[2]),
+            shelf=sys.argv[3],
+            query=" ".join(sys.argv[4:]),
         ))
     elif len(sys.argv) > 1 and sys.argv[1] != "test":
         sys.exit(__doc__)
