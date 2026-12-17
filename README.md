@@ -19,8 +19,11 @@ python server.py login
 python server.py test
 ```
 
-`login` asks for the address of your Currently Reading shelf page (table view),
-then opens Chrome so you can sign in. `test` prints your books without using MCP.
+`login` opens Chrome so you can sign in to Goodreads. It then finds your shelf,
+saves its address and closes Chrome. `test` prints your books without using MCP.
+
+To switch accounts, delete the `.goodreads-mcp` folder in your user folder and run
+`login` again.
 
 ## Connect it to Claude Code
 

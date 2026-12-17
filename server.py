@@ -5,12 +5,16 @@ python server.py test    fetch the books and print them, without MCP
 python server.py         run the MCP server (your MCP client does this)
 """
 import asyncio
+import re
 import sys
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 from playwright.async_api import async_playwright
+
+MY_BOOKS_URL = "https://www.goodreads.com/review/list"
 
 # Holds your Goodreads sign-in cookies, so keep this folder private.
 PROFILE_DIR = Path.home() / ".goodreads-mcp"
@@ -93,21 +97,28 @@ async def test():
 
 
 async def login():
-    if not SHELF_URL_FILE.exists():
-        shelf_url = input("Address of your Currently Reading shelf page: ").strip()
-        if not shelf_url.startswith("https://www.goodreads.com/"):
-            sys.exit("That should start with https://www.goodreads.com/")
-        PROFILE_DIR.mkdir(exist_ok=True)
-        SHELF_URL_FILE.write_text(shelf_url, encoding="utf-8")
-
+    print("Sign in to Goodreads in the Chrome window. It closes by itself when done.")
     async with async_playwright() as p:
         context = await open_browser(p)
         page = await context.new_page()
-        await page.goto(SHELF_URL_FILE.read_text(encoding="utf-8").strip())
-        await asyncio.to_thread(
-            input, "Sign in to Goodreads in the browser, then press Enter here. "
-        )
+        # Goodreads sends this address to sign-in if needed, then to
+        # /review/list/<user id>, which is where we get the user's ID.
+        await page.goto(MY_BOOKS_URL, wait_until="domcontentloaded")
+        my_books = re.compile(rf"^{re.escape(MY_BOOKS_URL)}/(\d+)")
+        try:
+            await page.wait_for_url(
+                my_books, wait_until="domcontentloaded", timeout=300_000
+            )
+        except PlaywrightError:
+            sys.exit("Sign-in wasn't finished within 5 minutes, or Chrome was closed. "
+                     "Nothing was saved. Run login again to retry.")
+        user_id = my_books.match(page.url).group(1)
         await context.close()
+
+    SHELF_URL_FILE.write_text(
+        f"{MY_BOOKS_URL}/{user_id}?shelf=currently-reading", encoding="utf-8"
+    )
+    print("Done. Run 'python server.py test' to check it.")
 
 
 if __name__ == "__main__":
