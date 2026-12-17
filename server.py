@@ -4,12 +4,14 @@ python server.py login     sign in to Goodreads once, in a visible browser
 python server.py test      fetch everything fresh and print a summary, without MCP
 python server.py ask on|off                ask before changing Goodreads (default on)
 python server.py search <words>            try search_books, without MCP
+python server.py shelf <shelf>             try get_shelf, without MCP
 
 These try a tool without MCP, and do change Goodreads. Except for remove, they ask
 first unless you turned that off. remove asks only for rated or reviewed Read books:
 python server.py update <book_id> <page>
 python server.py rate <book_id> <rating> [review]
 python server.py finish <book_id> [rating] [review]
+(add --date=YYYY-MM-DD to rate or finish to set the finish date)
 python server.py shelve <book_id> to-read|currently-reading|read|did-not-finish <words>
 python server.py remove <book_id> <words>
 (<words> are what to search for to find the book, such as its title)
@@ -59,7 +61,7 @@ SETTINGS_FILE = PROFILE_DIR / "settings.json"
 # When a page can't be read, it is saved here so the cause can be found.
 DEBUG_HTML = PROFILE_DIR / "debug.html"
 
-Shelf = Literal["currently-reading", "to-read", "read"]
+Shelf = Literal["currently-reading", "to-read", "read", "did-not-finish"]
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
 CHANGES_ACCOUNT = ToolAnnotations(
     readOnlyHint=False, destructiveHint=True, openWorldHint=True
@@ -141,11 +143,30 @@ SHELF_JS = r"""rows => rows.map(row => {
 })"""
 
 
+async def find_did_not_finish(page):
+    """Get the name Goodreads uses for Did Not Finish, from the list of shelves."""
+    await open_page(page, shelf_address("read"), "#booksBody")
+    name = await page.evaluate(r"""() => {
+        const link = [...document.querySelectorAll("a[href*='shelf=']")].find(
+            a => /^\s*did[ -]not[ -]finish/i.test(a.textContent)
+        );
+        return link ? new URL(link.href).searchParams.get("shelf") : null;
+    }""")
+    if not name:
+        DEBUG_HTML.write_text(await page.content(), encoding="utf-8")
+        raise RuntimeError(
+            "No Did Not Finish shelf was found. The user may not have any books on it. "
+            f"The page was saved to {DEBUG_HTML}."
+        )
+    return name
+
+
 async def fetch_shelf(page, shelf):
+    name = await find_did_not_finish(page) if shelf == "did-not-finish" else shelf
     books = {}
     page_number = 1
     while True:
-        await open_page(page, shelf_address(shelf, page_number), "#booksBody")
+        await open_page(page, shelf_address(name, page_number), "#booksBody")
         rows = await page.locator("#booksBody tr.bookalike").evaluate_all(SHELF_JS)
         before = len(books)
         books.update({row["book_id"]: row for row in rows})
@@ -265,7 +286,8 @@ def to_csv(books):
 async def get_shelf(shelf: Shelf, refresh: bool = False) -> str:
     """Get every book on one of the user's Goodreads shelves, as CSV.
 
-    Shelves: "currently-reading", "to-read" (Want to Read) and "read" (finished).
+    Shelves: "currently-reading", "to-read" (Want to Read), "read" (finished) and
+    "did-not-finish" (given up on).
     Use this for what the user is reading, has read or wants to read, and to base
     recommendations on their taste.
 
@@ -532,6 +554,21 @@ async def update_progress(
     return f"Saved. {title}: {before} -> {after}"
 
 
+# The dates of each time the user read the book, as [year, month, day] or null.
+SESSIONS_JS = r"""() => [...document.querySelectorAll(".ReadingSessionRow")].map(row => {
+    const read = which => {
+        const parts = ["Year", "Month", "Day"].map(part => {
+            const label = [...row.querySelectorAll("label")].find(
+                e => e.textContent.trim().endsWith(`date ${which}, ${part}`)
+            );
+            return Number(label && document.getElementById(label.htmlFor)?.value);
+        });
+        return parts.every(n => n > 0) ? parts : null;
+    };
+    return {started: read("started"), finished: read("finished")};
+})"""
+
+
 async def read_review_page(tab, book_id):
     """Open a book's review page and return what it shows now."""
     await open_page(tab, f"{HOME_URL}review/edit/{book_id}", ".ReviewForm textarea")
@@ -546,7 +583,28 @@ async def read_review_page(tab, book_id):
         "shelf": (await shelf.inner_text()).strip(),
         "rating": float(await slider.get_attribute("aria-valuenow")) if rated else None,
         "review": (await review.input_value()).strip(),
+        "sessions": [
+            {key: date(*value) if value else None for key, value in session.items()}
+            for session in await tab.evaluate(SESSIONS_JS)
+        ],
     }
+
+
+def pick_session(sessions, title):
+    """Which reading a finish date belongs to: the only one, or the latest open one."""
+    if len(sessions) <= 1:
+        return 0
+    # Goodreads fills in today when a book is marked as finished.
+    current = [
+        i for i, session in enumerate(sessions)
+        if session["finished"] in (None, date.today())
+    ]
+    if len(current) == 1:
+        return current[0]
+    raise RuntimeError(
+        f"{title} has been read {len(sessions)} times on Goodreads, and it's unclear "
+        "which finish date to set. The user can set it on Goodreads."
+    )
 
 
 # How much of a star is filled in: null for none, "full", or the width filled.
@@ -589,11 +647,28 @@ async def click_rating(tab, rating):
     await tab.wait_for_timeout(4_000)  # Goodreads confirms with a short message.
 
 
-async def post_review(tab, review, add_to_feed):
+async def post_review_form(tab, review, add_to_feed, finished_on, session):
+    """Save a review, a finish date or both. Either can be empty."""
     form = tab.locator(".ReviewForm")
+    if finished_on:
+        rows = form.locator(".ReadingSessionRow")
+        if not await rows.count():
+            add = form.locator("button").filter(has_text="Add read date")
+            await add.click(timeout=5_000)
+        row = rows.nth(session)
+        # The days on offer depend on the month, so the day goes last.
+        for part, value in [
+            ("Year", finished_on.year),
+            ("Month", finished_on.month),
+            ("Day", finished_on.day),
+        ]:
+            menu = row.get_by_label(re.compile(f"date finished, {part}$"))
+            await menu.select_option(str(value), timeout=5_000)
+    if review:
+        await form.locator(".ReviewTextEditor textarea").fill(review, timeout=5_000)
+    # A date on its own isn't worth a post in friends' feeds.
     feed = form.locator("input[name=addToUpdateFeed]")
-    await feed.set_checked(add_to_feed, force=True, timeout=5_000)
-    await form.locator(".ReviewTextEditor textarea").fill(review, timeout=5_000)
+    await feed.set_checked(bool(review) and add_to_feed, force=True, timeout=5_000)
     await form.locator("button[type=submit]").click(timeout=5_000)
     await tab.wait_for_timeout(6_000)
 
@@ -612,8 +687,15 @@ async def click_finished(tab, book_id):
         pass
 
 
-async def save_review(book_id, rating, review, add_to_feed, confirmed, finish):
+async def save_review(
+    book_id, rating, review, finished_on, add_to_feed, confirmed, finish
+):
     review = (review or "").strip()
+    if finished_on and not date(1930, 1, 1) <= finished_on <= date.today():
+        raise RuntimeError(
+            f"{finished_on} can't be a finish date. Today is {date.today()}. Nothing was "
+            "changed."
+        )
     if rating is not None and (not 0.25 <= rating <= 5 or rating * 4 % 1):
         raise RuntimeError(
             f"{rating} isn't possible. Ratings go from 0.25 to 5 in quarter steps. "
@@ -640,9 +722,22 @@ async def save_review(book_id, rating, review, add_to_feed, confirmed, finish):
         new_rating = rating is not None and rating != before["rating"]
         new_review = bool(review) and not same_text(review, before["review"])
         replaces = new_review and bool(before["review"])
+        new_date = False
+        if finished_on:
+            sessions = before["sessions"]
+            session = pick_session(sessions, title)
+            dates = sessions[session] if sessions else {"started": None, "finished": None}
+            if dates["started"] and dates["started"] > finished_on:
+                raise RuntimeError(
+                    f"{title} was started on {dates['started']}, after {finished_on}. "
+                    "Nothing was changed."
+                )
+            new_date = finish or dates["finished"] != finished_on
         steps = []
         if finish:
             steps.append("mark as finished and move to Read")
+        if new_date:
+            steps.append(f"finish date {finished_on:%A, %d %B %Y}")
         if new_rating:
             steps.append(f"rating {before['rating'] or 'none'} -> {rating}")
         if new_review:
@@ -651,7 +746,7 @@ async def save_review(book_id, rating, review, add_to_feed, confirmed, finish):
         if replaces:
             steps.append(f"this REPLACES the existing review:\n{before['review']}\n")
         if not steps:
-            return f"{title} already has that rating and review. Nothing was changed."
+            return f"{title} already shows all of that. Nothing was changed."
 
         change = (book_id, *steps)
         if (ask_before_changes() or replaces) and not (
@@ -675,12 +770,26 @@ async def save_review(book_id, rating, review, add_to_feed, confirmed, finish):
                 now = await read_review_page(tab, book_id)
                 if now["shelf"].lower() != "read":
                     raise RuntimeError(f"It's still shelved as '{now['shelf']}'.")
+                if new_date:
+                    doing = "setting the finish date"
+                    session = pick_session(now["sessions"], title)
+                    new_date = not now["sessions"] or (
+                        now["sessions"][session]["finished"] != finished_on
+                    )
             if new_rating:
                 doing = "saving the rating"
                 await click_rating(tab, rating)
-            if new_review:
-                doing = "posting the review"
-                await post_review(tab, review, add_to_feed)
+            if new_review or new_date:
+                doing = "saving the " + " and ".join(
+                    ["review"] * new_review + ["finish date"] * new_date
+                )
+                await post_review_form(
+                    tab,
+                    review if new_review else "",
+                    add_to_feed,
+                    finished_on if new_date else None,
+                    session if new_date else 0,
+                )
             doing = "checking the result"
             after = await read_review_page(tab, book_id)
         except (PlaywrightError, RuntimeError) as error:
@@ -695,6 +804,9 @@ async def save_review(book_id, rating, review, add_to_feed, confirmed, finish):
         problems.append(f"the rating shows {after['rating'] or 'none'}, not {rating}")
     if new_review and not same_text(after["review"], review):
         problems.append("the review text doesn't match")
+    finish_dates = [s["finished"] for s in after["sessions"] if s["finished"]]
+    if finished_on and finished_on not in finish_dates:
+        problems.append(f"the finish date isn't {finished_on}")
     if problems:
         raise RuntimeError(
             f"{title} was changed, but " + " and ".join(problems) + ". Do not try again. "
@@ -704,6 +816,7 @@ async def save_review(book_id, rating, review, add_to_feed, confirmed, finish):
         f"Saved. {title} is on the {after['shelf']} shelf, rated "
         f"{after['rating'] or 'nothing'}, "
         + ("with" if after["review"] else "without") + " a review."
+        + (f" Finish date: {finished_on:%A, %d %B %Y}." if finished_on else "")
     )
 
 
@@ -712,15 +825,21 @@ async def finish_book(
     book_id: int,
     rating: float | None = None,
     review: str | None = None,
+    finished_on: date | None = None,
     add_to_feed: bool = True,
     confirmed: bool = False,
 ) -> str:
-    """Mark a book the user is currently reading as finished today.
+    """Mark a book the user is currently reading as finished.
 
     Moves it to their Read shelf, with an optional rating and review. Use rate_book
     instead for books that are already finished. Get book_id from
     get_shelf("currently-reading"), matching the title the user gave. If more than one
     book could match, ask which one they mean.
+
+    Pass finished_on (YYYY-MM-DD) only if the user says when they finished. Work it out
+    from today's date, such as "yesterday" or "the 1st of this month". If they are vague,
+    such as "a couple of days ago", use your best guess. Don't ask which date they mean,
+    but always tell them the date that was set.
 
     Ratings go from 0.25 to 5 in quarter steps. Only pass a review the user wrote or
     approved, word for word. add_to_feed applies to the review only.
@@ -730,7 +849,9 @@ async def finish_book(
     Never set confirmed without the user's answer to that preview. If the result is
     unclear, do not call again: tell the user to check Goodreads.
     """
-    return await save_review(book_id, rating, review, add_to_feed, confirmed, True)
+    return await save_review(
+        book_id, rating, review, finished_on, add_to_feed, confirmed, finish=True
+    )
 
 
 @mcp.tool(annotations=CHANGES_ACCOUNT)
@@ -738,14 +859,20 @@ async def rate_book(
     book_id: int,
     rating: float | None = None,
     review: str | None = None,
+    finished_on: date | None = None,
     add_to_feed: bool = True,
     confirmed: bool = False,
 ) -> str:
-    """Rate or review a book that is already on the user's Read shelf.
+    """Rate, review or set the finish date of a book already on the user's Read shelf.
 
     Use finish_book instead if they are still reading it. Get book_id from
     get_shelf("read"), matching the title the user gave. If more than one book could
     match, ask which one they mean.
+
+    Pass finished_on (YYYY-MM-DD) only if the user says when they finished. Work it out
+    from today's date, such as "yesterday" or "the 1st of this month". If they are vague,
+    such as "a couple of days ago", use your best guess. Don't ask which date they mean,
+    but always tell them the date that was set.
 
     Ratings go from 0.25 to 5 in quarter steps. Only pass a review the user wrote or
     approved, word for word. add_to_feed applies to the review only.
@@ -755,9 +882,11 @@ async def rate_book(
     Never set confirmed without the user's answer to that preview. If the result is
     unclear, do not call again: tell the user to check Goodreads.
     """
-    if rating is None and not (review or "").strip():
-        raise RuntimeError("Give a rating, a review or both.")
-    return await save_review(book_id, rating, review, add_to_feed, confirmed, False)
+    if rating is None and not (review or "").strip() and not finished_on:
+        raise RuntimeError("Give a rating, a review or a finish date.")
+    return await save_review(
+        book_id, rating, review, finished_on, add_to_feed, confirmed, finish=False
+    )
 
 
 # What the shelves are called in Goodreads' shelf menu.
@@ -845,7 +974,7 @@ async def save_shelf(tab, area, book, book_id, choice):
         "saved it. Do not try again. Ask the user to check Goodreads."
     )
     button = await ready_to_click(tab, area, choice)
-    forget(HOME, "currently-reading", "to-read", "read")
+    forget(HOME, "currently-reading", "to-read", "read", "did-not-finish")
     found_books.pop(str(book_id), None)
     shelf = ""
     try:
@@ -1081,14 +1210,19 @@ if __name__ == "__main__":
         asyncio.run(try_tool(
             update_progress, book_id=int(sys.argv[2]), page=int(sys.argv[3])
         ))
-    elif sys.argv[1:2] in (["rate"], ["finish"]) and 3 <= len(sys.argv) <= 5:
-        book_id, rating, review = (sys.argv[2:] + [None, None])[:3]
+    elif sys.argv[1:2] in (["rate"], ["finish"]) and 3 <= len(sys.argv) <= 6:
+        dates = [a for a in sys.argv if a.startswith("--date=")]
+        values = [a for a in sys.argv[2:] if a not in dates]
+        book_id, rating, review = (values + [None, None])[:3]
         asyncio.run(try_tool(
             rate_book if sys.argv[1] == "rate" else finish_book,
             book_id=int(book_id),
             rating=float(rating) if rating else None,
             review=review,
+            finished_on=date.fromisoformat(dates[0][7:]) if dates else None,
         ))
+    elif sys.argv[1:2] == ["shelf"] and sys.argv[2:3] and sys.argv[2] in SHELF_NAMES:
+        asyncio.run(try_tool(get_shelf, shelf=sys.argv[2]))
     elif sys.argv[1:2] == ["remove"] and len(sys.argv) > 3:
         asyncio.run(try_remove(int(sys.argv[2]), " ".join(sys.argv[3:])))
     elif sys.argv[1:] in (["ask", "on"], ["ask", "off"]):

@@ -8,16 +8,17 @@ reading progress, ratings and reviews. You can say things like:
 - Which books on my Want to Read list are under 300 pages?
 - Am I on track for my reading goal, and what should I read next to reach it?
 - I read until page 270 of Dune today.
-- I just finished The Antidote. Rate it 3.5.
+- I finished The Antidote a couple of days ago. Rate it 3.5.
+- Which books did I give up on?
 - Add Solenoid by Cărtărescu to my Want to Read list.
 
 | Tool | What it returns |
 |---|---|
-| `get_shelf` | Every book on Currently Reading, Want to Read or Read, with page counts, ratings, dates and reading progress |
+| `get_shelf` | Every book on Currently Reading, Want to Read, Read or Did Not Finish, with page counts, ratings, dates and reading progress |
 | `get_reading_challenge` | This year's goal, books completed and days left |
 | `update_progress` | Saves your current page or percentage, and returns the progress before and after |
-| `finish_book` | Marks a book you're reading as finished today, with an optional rating and review |
-| `rate_book` | Rates or reviews a book on your Read shelf |
+| `finish_book` | Marks a book you're reading as finished, with an optional finish date, rating and review |
+| `rate_book` | Rates, reviews or sets the finish date of a book on your Read shelf |
 | `search_books` | Up to 20 Goodreads search results, and which of your shelves each is on |
 | `set_shelf` | Adds or moves a book to Want to Read, Currently Reading, Read or Did Not Finish |
 | `remove_from_shelves` | Removes a book completely, unless it's on Read with a rating or review |
@@ -50,8 +51,9 @@ the book's Goodreads address.
 
 ```
 python server.py update <book_id> <page>
-python server.py rate <book_id> <rating> [review]
-python server.py finish <book_id> [rating] [review]
+python server.py rate <book_id> [rating] [review] [--date=YYYY-MM-DD]
+python server.py finish <book_id> [rating] [review] [--date=YYYY-MM-DD]
+python server.py shelf <shelf>
 python server.py search <words>
 python server.py shelve <book_id> to-read|currently-reading|read|did-not-finish <words>
 python server.py remove <book_id> <words>
