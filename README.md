@@ -20,7 +20,8 @@ reading progress, ratings and reviews. You can say things like:
 | `rate_book` | Rates or reviews a book on your Read shelf |
 | `search_books` | Up to 20 Goodreads search results, and which of your shelves each is on |
 | `set_shelf` | Adds or moves a book to Want to Read, Currently Reading, Read or Did Not Finish |
-| `remove_from_shelves` | Removes a book completely, including its rating, review, notes and dates |
+| `remove_from_shelves` | Removes a book completely, unless it's on Read with a rating or review |
+| `remove_rated_book` | Removes a book on Read along with its rating and review, after you approve it |
 
 It uses Playwright and Chrome to read the pages and fill in the forms.
 
@@ -34,10 +35,15 @@ python server.py ask off
 python server.py ask on
 ```
 
-Going back to an earlier page, replacing an existing review, moving a book off your
-Read shelf or removing a book always asks. Removing a book can't be undone, so the
-preview shows the rating and review you would lose. Claude Code's own permission
-prompts are separate from this setting.
+Going back to an earlier page, replacing an existing review or moving a book off your
+Read shelf always asks.
+
+Removing a book doesn't follow this setting. It asks only if the book is on your Read
+shelf with a rating or review, because those can't be recovered. Claude Code then also
+asks you to approve it, whatever your permission settings. Other MCP clients may not.
+Any other book is removed straight away, along with its notes and dates.
+
+Claude Code's permission prompts for the other tools are separate from this setting.
 
 To try these tools without MCP, use the commands below. The book ID is the number in
 the book's Goodreads address.

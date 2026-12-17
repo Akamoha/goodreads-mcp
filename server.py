@@ -5,7 +5,8 @@ python server.py test      fetch everything fresh and print a summary, without M
 python server.py ask on|off                ask before changing Goodreads (default on)
 python server.py search <words>            try search_books, without MCP
 
-These try a tool without MCP, and do change Goodreads once you confirm:
+These try a tool without MCP, and do change Goodreads. Except for remove, they ask
+first unless you turned that off. remove asks only for rated or reviewed Read books:
 python server.py update <book_id> <page>
 python server.py rate <book_id> <rating> [review]
 python server.py finish <book_id> [rating] [review]
@@ -936,60 +937,87 @@ async def set_shelf(
     return f"Saved. {describe(book)}: {book['my_shelf'] or 'not on a shelf'} -> {name}"
 
 
+# Finished books whose rating or review would be lost, by book_id, with what that is.
+# remove_from_shelves adds them here, and remove_rated_book needs them to be here.
+removals_to_approve = {}
+
+
 @mcp.tool(annotations=CHANGES_ACCOUNT)
-async def remove_from_shelves(book_id: int, query: str, confirmed: bool = False) -> str:
+async def remove_from_shelves(book_id: int, query: str) -> str:
     """Remove a book from the user's Goodreads books completely.
 
-    This PERMANENTLY deletes their rating, review, notes and reading dates for it. Use
-    it only when the user clearly asks to remove a book. To move a book to another
+    Use this only when the user clearly asks to remove a book. To move a book to another
     shelf, or if they gave up on it, use set_shelf.
+
+    This removes the book straight away, with no need to ask first. The exception is a
+    book on the Read shelf with a rating or review: that isn't removed, and the result
+    says what to do next.
 
     Get book_id from search_books, and pass the same query here. If the book came from
     get_shelf, use its title and author as the query; there is no need to search first.
-    If more than one book could match, ask the user which one they mean.
+    If more than one book could match, ask the user which one they mean. If the result
+    is unclear, do not call again: tell the user to check Goodreads.
+    """
+    async with browser_lock, browser_page() as tab:
+        book, area = await open_book(tab, book_id, query)
+        shelf = book["my_shelf"]
+        if not shelf:
+            return f"{describe(book)} isn't on any shelf. Nothing was changed."
+        if shelf.lower() == "read":
+            mine = await read_review_page(tab, book_id)
+            if mine["rating"] or mine["review"]:
+                would_delete = (
+                    f"rating: {mine['rating'] or 'none'}, "
+                    f"review: {mine['review'] or 'none'}"
+                )
+                removals_to_approve[book_id] = would_delete
+                return (
+                    f"NOT REMOVED YET. {describe(book)} is on Read, and removing it "
+                    f"would permanently delete this:\n{would_delete}\nShow the user all "
+                    "of it and ask if they're sure. If they are, call remove_rated_book "
+                    "with exactly that text as would_delete."
+                )
+            book, area = await open_book(tab, book_id, query)
+        await save_shelf(tab, area, book, book_id, None)
+    return f"Removed. {describe(book)} was on {shelf}."
 
-    The first call never removes anything. It returns a preview, even if the user has
-    turned off being asked. Show it to the user, and only once they agree, call again
-    with confirmed=true. Never set confirmed without the user's answer to that preview.
+
+# Claude Code asks the user to approve every call to a tool with this setting, whatever
+# their permission mode or rules. Other MCP clients may ignore it.
+ALWAYS_ASK = {"anthropic/requiresUserInteraction": True}
+
+
+@mcp.tool(annotations=CHANGES_ACCOUNT, meta=ALWAYS_ASK)
+async def remove_rated_book(
+    book_id: int, query: str, title: str, would_delete: str
+) -> str:
+    """Remove a finished book, permanently deleting the user's rating and review of it.
+
+    Call this only when remove_from_shelves said to, and only once the user has seen what
+    would be deleted and agreed. Use the same book_id and query. title is the book's
+    title and author, and would_delete is the text from remove_from_shelves, so the user
+    can see what they are approving.
+
     If the result is unclear, do not call again: tell the user to check Goodreads.
     """
-    def preview(book, loses):
-        previews.add((book_id, "remove", book["my_shelf"]))
-        return (
-            f"NOT REMOVED YET. {describe(book)} would be removed from "
-            f"{book['my_shelf']}. This can't be undone. {loses}\nShow the user all of "
-            "this and ask them to confirm."
+    expected = removals_to_approve.get(book_id)
+    if expected is None or would_delete.split() != expected.split():
+        raise RuntimeError(
+            "Nothing was removed. Call remove_from_shelves first, and pass on exactly "
+            "what it says would be deleted."
         )
-
-    def nothing_to_lose(book):
-        # Unrated books waiting to be read rarely have a review, so don't look for one.
-        return book["my_shelf"] == "Want to Read" and not book["my_rating"]
-
-    unrated = "It has no rating. Any review or notes would also be deleted."
-    book = recently_found(book_id)
-    if book and nothing_to_lose(book) and not (
-        confirmed and (book_id, "remove", book["my_shelf"]) in previews
-    ):
-        return preview(book, unrated)
-
     async with browser_lock, browser_page() as tab:
         book, area = await open_book(tab, book_id, query)
         if not book["my_shelf"]:
             return f"{describe(book)} isn't on any shelf. Nothing was changed."
-        change = (book_id, "remove", book["my_shelf"])
-        if not (confirmed and change in previews):
-            if nothing_to_lose(book):
-                return preview(book, unrated)
-            mine = await read_review_page(tab, book_id)
-            return preview(
-                book,
-                f"Rating that would be deleted: {mine['rating'] or 'none'}. Review that "
-                f"would be deleted: {mine['review'] or 'none'}. Notes and reading dates "
-                "would also be deleted.",
+        # The user approved a title, so make sure it belongs to this book.
+        if book["title"].split(" by ")[0].lower() not in title.lower():
+            raise RuntimeError(
+                f"Nothing was removed. Book {book_id} is {describe(book)}, not {title}."
             )
-        previews.discard(change)
+        del removals_to_approve[book_id]
         await save_shelf(tab, area, book, book_id, None)
-    return f"Removed. {describe(book)} was on {book['my_shelf']}."
+    return f"Removed. {describe(book)} was on {book['my_shelf']}, with {expected}."
 
 async def try_tool(tool, **arguments):
     try:
@@ -999,6 +1027,16 @@ async def try_tool(tool, **arguments):
     except RuntimeError as error:
         sys.exit(f"FAILED: {error}")
 
+
+async def try_remove(book_id, query):
+    try:
+        result = await remove_from_shelves(book_id, query)
+        print(result)
+        would_delete = removals_to_approve.get(book_id)
+        if would_delete and input("Go ahead? [y/N] ").strip().lower() == "y":
+            print(await remove_rated_book(book_id, query, result, would_delete))
+    except RuntimeError as error:
+        sys.exit(f"FAILED: {error}")
 
 async def test():
     shelves = ["currently-reading", "to-read", "read"]
@@ -1052,11 +1090,7 @@ if __name__ == "__main__":
             review=review,
         ))
     elif sys.argv[1:2] == ["remove"] and len(sys.argv) > 3:
-        asyncio.run(try_tool(
-            remove_from_shelves,
-            book_id=int(sys.argv[2]),
-            query=" ".join(sys.argv[3:]),
-        ))
+        asyncio.run(try_remove(int(sys.argv[2]), " ".join(sys.argv[3:])))
     elif sys.argv[1:] in (["ask", "on"], ["ask", "off"]):
         SETTINGS_FILE.write_text(
             json.dumps({"ask_before_changes": sys.argv[2] == "on"}), encoding="utf-8"
