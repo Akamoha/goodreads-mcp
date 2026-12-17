@@ -3,6 +3,7 @@
 python server.py login     sign in to Goodreads once, in a visible browser
 python server.py test      fetch everything fresh and print a summary, without MCP
 python server.py ask on|off                ask before changing Goodreads (default on)
+python server.py window on|off             show Chrome while it works (default off)
 python server.py search <words>            try search_books, without MCP
 python server.py shelf <shelf>             try get_shelf, without MCP
 
@@ -55,7 +56,7 @@ SHELF_URL_FILE = PROFILE_DIR / "shelf_url.txt"
 CACHE_FILE = PROFILE_DIR / "cache.json"
 HOME = "home"
 
-# Only the user changes this, with the ask command. There is no tool for it.
+# Only the user changes these, with the ask and window commands. No tool does.
 SETTINGS_FILE = PROFILE_DIR / "settings.json"
 
 # When a page can't be read, it is saved here so the cause can be found.
@@ -82,17 +83,23 @@ mcp = FastMCP(
 browser_lock = asyncio.Lock()
 
 
-def open_browser(p):
-    # Goodreads returns an empty page to headless Chrome, so use a visible window.
+def open_browser(p, show_window):
+    # Goodreads returns an empty page to headless Chrome, so this is always a normal
+    # window. Unless it's needed, it opens beyond the edge of the screen.
+    position = "60,60" if show_window else "-32000,-32000"
     return p.chromium.launch_persistent_context(
-        PROFILE_DIR, channel="chrome", headless=False
+        PROFILE_DIR,
+        channel="chrome",
+        headless=False,
+        args=[f"--window-position={position}"],
     )
 
 
 @asynccontextmanager
-async def browser_page():
+async def browser_page(show_window=False):
+    show_window = show_window or read_json(SETTINGS_FILE).get("show_window") is True
     async with async_playwright() as p:
-        context = await open_browser(p)
+        context = await open_browser(p, show_window)
         try:
             yield await context.new_page()
         finally:
@@ -228,6 +235,11 @@ def read_json(file):
         return json.loads(file.read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
         return {}
+
+
+def change_setting(name, value):
+    settings = {**read_json(SETTINGS_FILE), name: value}
+    SETTINGS_FILE.write_text(json.dumps(settings), encoding="utf-8")
 
 
 def save_to_cache(key, data):
@@ -1182,7 +1194,7 @@ async def test():
 
 async def login():
     print("Sign in to Goodreads in the Chrome window. It closes by itself when done.")
-    async with browser_page() as page:
+    async with browser_page(show_window=True) as page:
         # Goodreads sends this address to sign-in if needed, then to
         # /review/list/<user id>, which is where we get the user's ID.
         await page.goto(MY_BOOKS_URL, wait_until="domcontentloaded")
@@ -1226,10 +1238,11 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["remove"] and len(sys.argv) > 3:
         asyncio.run(try_remove(int(sys.argv[2]), " ".join(sys.argv[3:])))
     elif sys.argv[1:] in (["ask", "on"], ["ask", "off"]):
-        SETTINGS_FILE.write_text(
-            json.dumps({"ask_before_changes": sys.argv[2] == "on"}), encoding="utf-8"
-        )
+        change_setting("ask_before_changes", sys.argv[2] == "on")
         print(f"Asking before changes is {sys.argv[2]}.")
+    elif sys.argv[1:] in (["window", "on"], ["window", "off"]):
+        change_setting("show_window", sys.argv[2] == "on")
+        print(f"Showing the Chrome window is {sys.argv[2]}.")
     elif sys.argv[1:2] == ["search"] and len(sys.argv) > 2:
         asyncio.run(try_tool(search_books, query=" ".join(sys.argv[2:])))
     elif sys.argv[1:2] == ["shelve"] and sys.argv[4:] and sys.argv[3] in SHELF_NAMES:

@@ -101,8 +101,9 @@ Or add this to `~/.claude/settings.json`, then start a new session:
 
 ## Good to know
 
-- A Chrome window opens briefly when data is fetched, because Goodreads returns an
-  empty page to headless Chrome.
+- Chrome opens off-screen while a tool is working, so you may see it in the taskbar.
+  It isn't headless, because Goodreads returns an empty page to headless Chrome. To
+  watch it work, run `python server.py window on`.
 - Data is saved for 4 hours, to avoid loading Goodreads more than needed. Ask for
   the latest data to fetch it sooner.
 - Your sign-in cookies, shelf address and saved data are in `~/.goodreads-mcp`,
