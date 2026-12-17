@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+
+# Personal data. It normally lives in ~/.goodreads-mcp, outside this repo.
+.goodreads-mcp/
+shelf_url.txt
+debug.html

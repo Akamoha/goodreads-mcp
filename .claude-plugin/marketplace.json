@@ -1,0 +1,12 @@
+{
+  "name": "goodreads-mcp",
+  "description": "Goodreads plugin for Claude Code",
+  "owner": { "name": "goodreads-mcp" },
+  "plugins": [
+    {
+      "name": "goodreads",
+      "source": "./",
+      "description": "Lets Claude see which books you are currently reading on Goodreads"
+    }
+  ]
+}

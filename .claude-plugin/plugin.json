@@ -1,0 +1,11 @@
+{
+  "name": "goodreads",
+  "version": "0.1.0",
+  "description": "Lets Claude see which books you are currently reading on Goodreads",
+  "mcpServers": {
+    "goodreads": {
+      "command": "python",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/server.py"]
+    }
+  }
+}
