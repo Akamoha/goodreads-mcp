@@ -2,14 +2,20 @@
 
 python server.py login     sign in to Goodreads once, in a visible browser
 python server.py test      fetch everything fresh and print a summary, without MCP
-python server.py update <book_id> <page>   try update_progress, without MCP
 python server.py ask on|off                ask before changing Goodreads (default on)
+
+These try a tool without MCP, and do change Goodreads once you confirm:
+python server.py update <book_id> <page>
+python server.py rate <book_id> <rating> [review]
+python server.py finish <book_id> [rating] [review]
+
 python server.py           run the MCP server (your MCP client does this)
 """
 import asyncio
 import csv
 import io
 import json
+import math
 import re
 import sys
 import time
@@ -58,7 +64,7 @@ mcp = FastMCP(
     "goodreads",
     instructions=(
         "Reads the user's own Goodreads shelves and Reading Challenge, and updates "
-        "their reading progress. For general "
+        "their reading progress, finished books, ratings and reviews. For general "
         "questions about a book, such as what it is about, answer from general "
         "knowledge or the web first instead of using these tools."
     ),
@@ -200,6 +206,14 @@ def read_json(file):
 def save_to_cache(key, data):
     cache = read_json(CACHE_FILE)
     cache[key] = {"fetched_at": time.time(), "data": data}
+    CACHE_FILE.write_text(json.dumps(cache), encoding="utf-8")
+
+
+def forget(*keys):
+    """Drop saved data that is about to change, so it can't look like a save failed."""
+    cache = read_json(CACHE_FILE)
+    for key in keys:
+        cache.pop(key, None)
     CACHE_FILE.write_text(json.dumps(cache), encoding="utf-8")
 
 
@@ -422,10 +436,7 @@ async def update_progress(
             f"The update to {title} was sent, but it's unclear whether Goodreads saved "
             "it. Do not try again. Ask the user to check Goodreads."
         )
-        # Forget the old progress first, so it can't look like the update failed.
-        cache = read_json(CACHE_FILE)
-        cache.pop(HOME, None)
-        CACHE_FILE.write_text(json.dumps(cache), encoding="utf-8")
+        forget(HOME)
         try:
             await submit.click(timeout=5_000)
             await form.wait_for(state="detached", timeout=15_000)
@@ -444,11 +455,239 @@ async def update_progress(
     return f"Saved. {title}: {before} -> {after}"
 
 
-async def update(book_id, page):
+async def read_review_page(tab, book_id):
+    """Open a book's review page and return what it shows now."""
+    await open_page(tab, f"{HOME_URL}review/edit/{book_id}", ".ReviewForm textarea")
+    slider = tab.locator(".BookRatingStars [role=slider]")
+    await slider.wait_for(timeout=15_000)
+    await tab.wait_for_timeout(4_000)  # The saved rating and review load afterwards.
+    rated = "--rated" in (await slider.get_attribute("class") or "")
+    shelf = tab.locator(".ReviewShelvingGroup__wtr button").first
+    review = tab.locator(".ReviewTextEditor textarea")
+    return {
+        "title": (await tab.locator(".ReviewBookCard__title").inner_text()).strip(),
+        "shelf": (await shelf.inner_text()).strip(),
+        "rating": float(await slider.get_attribute("aria-valuenow")) if rated else None,
+        "review": (await review.input_value()).strip(),
+    }
+
+
+# How much of a star is filled in: null for none, "full", or the width filled.
+STAR_FILL_JS = """star => {
+    const fill = star.querySelector(".RatingStar__fill");
+    if (!fill) return null;
+    if (!fill.hasAttribute("clip-path")) return "full";
+    return star.querySelector("[id^=fillclip] rect")?.getAttribute("width") ?? null;
+}"""
+
+
+async def click_rating(tab, rating):
+    """Click the stars. Goodreads saves the rating at once."""
+    star_number = math.ceil(rating)
+    star = tab.locator(".BookRatingStars [role=slider] > span").nth(star_number - 1)
+    await star.scroll_into_view_if_needed(timeout=5_000)
+    box = await star.bounding_box()
+    y = box["y"] + box["height"] / 2
+
+    # Move across the star without clicking, to see where each quarter begins.
+    places = {}
+    for offset in range(1, int(box["width"]), 2):
+        await tab.mouse.move(box["x"] + offset, y)
+        await tab.wait_for_timeout(50)
+        fill = await star.evaluate(STAR_FILL_JS)
+        if fill:
+            places.setdefault(fill, []).append(box["x"] + offset)
+    fills = list(places)
+    if len(fills) != 4 or fills[-1] != "full":
+        raise RuntimeError(f"The stars work differently than expected ({fills}).")
+
+    quarter = round((rating - (star_number - 1)) * 4)
+    wanted = fills[quarter - 1]
+    x = places[wanted][len(places[wanted]) // 2]
+    await tab.mouse.move(x, y)
+    await tab.wait_for_timeout(300)
+    if await star.evaluate(STAR_FILL_JS) != wanted:
+        raise RuntimeError("The stars didn't show the right rating.")
+    await tab.mouse.click(x, y)
+    await tab.wait_for_timeout(4_000)  # Goodreads confirms with a short message.
+
+
+async def post_review(tab, review, add_to_feed):
+    form = tab.locator(".ReviewForm")
+    feed = form.locator("input[name=addToUpdateFeed]")
+    await feed.set_checked(add_to_feed, force=True, timeout=5_000)
+    await form.locator(".ReviewTextEditor textarea").fill(review, timeout=5_000)
+    await form.locator("button[type=submit]").click(timeout=5_000)
+    await tab.wait_for_timeout(6_000)
+
+
+async def click_finished(tab, book_id):
+    await open_home(tab)
+    form = await open_progress_form(await find_current_book(tab, book_id))
+    button = form.locator("button").filter(has_text=re.compile(r"I.m finished", re.I))
+    await button.click(timeout=5_000)
+    # Goodreads then opens the review page. If it doesn't, the shelf is still checked.
     try:
-        print(await update_progress(book_id, page=page))
+        await tab.wait_for_url(
+            re.compile("/review/"), wait_until="commit", timeout=20_000
+        )
+    except PlaywrightTimeout:
+        pass
+
+
+async def save_review(book_id, rating, review, add_to_feed, confirmed, finish):
+    review = (review or "").strip()
+    if rating is not None and (not 0.25 <= rating <= 5 or rating * 4 % 1):
+        raise RuntimeError(
+            f"{rating} isn't possible. Ratings go from 0.25 to 5 in quarter steps. "
+            "Ask the user which one they want. Nothing was changed."
+        )
+    if len(review) > 20_000:
+        raise RuntimeError("Reviews can have up to 20,000 characters.")
+
+    def same_text(a, b):
+        return a.split() == b.split()
+
+    async with browser_lock, browser_page() as tab:
+        before = await read_review_page(tab, book_id)
+        title = before["title"]
+        is_read = before["shelf"].lower() == "read"
+        if finish and is_read:
+            raise RuntimeError(f"{title} is already on the Read shelf. Use rate_book.")
+        if not finish and not is_read:
+            raise RuntimeError(
+                f"{title} isn't on the Read shelf (it shows '{before['shelf']}'), and "
+                "rating it could move it there. Nothing was changed."
+            )
+
+        new_rating = rating is not None and rating != before["rating"]
+        new_review = bool(review) and not same_text(review, before["review"])
+        replaces = new_review and bool(before["review"])
+        steps = []
+        if finish:
+            steps.append("mark as finished and move to Read")
+        if new_rating:
+            steps.append(f"rating {before['rating'] or 'none'} -> {rating}")
+        if new_review:
+            feed = "added to" if add_to_feed else "kept out of"
+            steps.append(f"post this review, {feed} the update feed:\n{review}\n")
+        if replaces:
+            steps.append(f"this REPLACES the existing review:\n{before['review']}\n")
+        if not steps:
+            return f"{title} already has that rating and review. Nothing was changed."
+
+        change = (book_id, *steps)
+        if (ask_before_changes() or replaces) and not (
+            confirmed and change in previews
+        ):
+            previews.add(change)
+            return (
+                f"NOT SAVED YET. {title}: " + "; ".join(steps) + ". Show the user all of "
+                "this, including the full text of any review, and ask them to confirm. "
+                "If they'd rather not be asked each time, they can run "
+                "'python server.py ask off' themselves."
+            )
+        previews.discard(change)
+
+        forget(HOME, "currently-reading", "read")
+        doing = "nothing yet"
+        try:
+            if finish:
+                doing = "marking it as finished"
+                await click_finished(tab, book_id)
+                now = await read_review_page(tab, book_id)
+                if now["shelf"].lower() != "read":
+                    raise RuntimeError(f"It's still shelved as '{now['shelf']}'.")
+            if new_rating:
+                doing = "saving the rating"
+                await click_rating(tab, rating)
+            if new_review:
+                doing = "posting the review"
+                await post_review(tab, review, add_to_feed)
+            doing = "checking the result"
+            after = await read_review_page(tab, book_id)
+        except (PlaywrightError, RuntimeError) as error:
+            raise RuntimeError(
+                f"Something went wrong while {doing} for {title}: "
+                f"{str(error).splitlines()[0]} Any earlier steps were saved. Do not try "
+                "again. Ask the user to check the book on Goodreads."
+            ) from None
+
+    problems = []
+    if new_rating and after["rating"] != rating:
+        problems.append(f"the rating shows {after['rating'] or 'none'}, not {rating}")
+    if new_review and not same_text(after["review"], review):
+        problems.append("the review text doesn't match")
+    if problems:
+        raise RuntimeError(
+            f"{title} was changed, but " + " and ".join(problems) + ". Do not try again. "
+            "Ask the user to check the book on Goodreads."
+        )
+    return (
+        f"Saved. {title} is on the {after['shelf']} shelf, rated "
+        f"{after['rating'] or 'nothing'}, "
+        + ("with" if after["review"] else "without") + " a review."
+    )
+
+
+@mcp.tool(annotations=CHANGES_ACCOUNT)
+async def finish_book(
+    book_id: int,
+    rating: float | None = None,
+    review: str | None = None,
+    add_to_feed: bool = True,
+    confirmed: bool = False,
+) -> str:
+    """Mark a book the user is currently reading as finished today.
+
+    Moves it to their Read shelf, with an optional rating and review. Use rate_book
+    instead for books that are already finished. Get book_id from
+    get_shelf("currently-reading"), matching the title the user gave. If more than one
+    book could match, ask which one they mean.
+
+    Ratings go from 0.25 to 5 in quarter steps. Only pass a review the user wrote or
+    approved, word for word. add_to_feed applies to the review only.
+
+    The first call usually saves nothing and returns a preview. Show it to the user,
+    and only once they agree, call again with the same values and confirmed=true.
+    Never set confirmed without the user's answer to that preview. If the result is
+    unclear, do not call again: tell the user to check Goodreads.
+    """
+    return await save_review(book_id, rating, review, add_to_feed, confirmed, True)
+
+
+@mcp.tool(annotations=CHANGES_ACCOUNT)
+async def rate_book(
+    book_id: int,
+    rating: float | None = None,
+    review: str | None = None,
+    add_to_feed: bool = True,
+    confirmed: bool = False,
+) -> str:
+    """Rate or review a book that is already on the user's Read shelf.
+
+    Use finish_book instead if they are still reading it. Get book_id from
+    get_shelf("read"), matching the title the user gave. If more than one book could
+    match, ask which one they mean.
+
+    Ratings go from 0.25 to 5 in quarter steps. Only pass a review the user wrote or
+    approved, word for word. add_to_feed applies to the review only.
+
+    The first call usually saves nothing and returns a preview. Show it to the user,
+    and only once they agree, call again with the same values and confirmed=true.
+    Never set confirmed without the user's answer to that preview. If the result is
+    unclear, do not call again: tell the user to check Goodreads.
+    """
+    if rating is None and not (review or "").strip():
+        raise RuntimeError("Give a rating, a review or both.")
+    return await save_review(book_id, rating, review, add_to_feed, confirmed, False)
+
+
+async def try_tool(tool, **arguments):
+    try:
+        print(await tool(**arguments))
         if previews and input("Save this? [y/N] ").strip().lower() == "y":
-            print(await update_progress(book_id, page=page, confirmed=True))
+            print(await tool(**arguments, confirmed=True))
     except RuntimeError as error:
         sys.exit(f"FAILED: {error}")
 
@@ -493,7 +732,17 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["login"]:
         asyncio.run(login())
     elif sys.argv[1:2] == ["update"] and len(sys.argv) == 4:
-        asyncio.run(update(int(sys.argv[2]), int(sys.argv[3])))
+        asyncio.run(try_tool(
+            update_progress, book_id=int(sys.argv[2]), page=int(sys.argv[3])
+        ))
+    elif sys.argv[1:2] in (["rate"], ["finish"]) and 3 <= len(sys.argv) <= 5:
+        book_id, rating, review = (sys.argv[2:] + [None, None])[:3]
+        asyncio.run(try_tool(
+            rate_book if sys.argv[1] == "rate" else finish_book,
+            book_id=int(book_id),
+            rating=float(rating) if rating else None,
+            review=review,
+        ))
     elif sys.argv[1:] in (["ask", "on"], ["ask", "off"]):
         SETTINGS_FILE.write_text(
             json.dumps({"ask_before_changes": sys.argv[2] == "on"}), encoding="utf-8"
