@@ -3,11 +3,13 @@
 python server.py login     sign in to Goodreads once, in a visible browser
 python server.py test      fetch everything fresh and print a summary, without MCP
 python server.py ask on|off                ask before changing Goodreads (default on)
+python server.py search <words>            try search_books, without MCP
 
 These try a tool without MCP, and do change Goodreads once you confirm:
 python server.py update <book_id> <page>
 python server.py rate <book_id> <rating> [review]
 python server.py finish <book_id> [rating] [review]
+python server.py shelve <book_id> to-read|currently-reading|read|did-not-finish
 
 python server.py           run the MCP server (your MCP client does this)
 """
@@ -63,8 +65,9 @@ CHANGES_ACCOUNT = ToolAnnotations(
 mcp = FastMCP(
     "goodreads",
     instructions=(
-        "Reads the user's own Goodreads shelves and Reading Challenge, and updates "
-        "their reading progress, finished books, ratings and reviews. For general "
+        "Reads the user's own Goodreads shelves and Reading Challenge, searches for "
+        "books, and updates their shelves, reading progress, finished books, ratings "
+        "and reviews. For general "
         "questions about a book, such as what it is about, answer from general "
         "knowledge or the web first instead of using these tools."
     ),
@@ -242,6 +245,19 @@ def fetched_at(*entries):
     return datetime.fromtimestamp(oldest).strftime("%Y-%m-%d %H:%M")
 
 
+def to_csv(books):
+    """Turn books into CSV, leaving out columns that are empty for all of them."""
+    output = io.StringIO()
+    if books:
+        columns = [c for c in books[0] if any(book[c] for book in books)]
+        writer = csv.DictWriter(
+            output, columns, extrasaction="ignore", lineterminator="\n"
+        )
+        writer.writeheader()
+        writer.writerows(books)
+    return output.getvalue()
+
+
 @mcp.tool(annotations=READ_ONLY, structured_output=False)
 async def get_shelf(shelf: Shelf, refresh: bool = False) -> str:
     """Get every book on one of the user's Goodreads shelves, as CSV.
@@ -271,15 +287,7 @@ async def get_shelf(shelf: Shelf, refresh: bool = False) -> str:
         books = entry["data"]
         when = fetched_at(entry)
 
-    output = io.StringIO()
-    if books:
-        columns = [c for c in books[0] if any(book[c] for book in books)]
-        writer = csv.DictWriter(
-            output, columns, extrasaction="ignore", lineterminator="\n"
-        )
-        writer.writeheader()
-        writer.writerows(books)
-    return f"{len(books)} books on {shelf}, fetched {when}\n\n{output.getvalue()}"
+    return f"{len(books)} books on {shelf}, fetched {when}\n\n{to_csv(books)}"
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -304,6 +312,55 @@ async def get_reading_challenge(refresh: bool = False) -> dict[str, str | int]:
         "days_left_after_today": (date(today.year, 12, 31) - today).days,
         "fetched": fetched_at(home),
     }
+
+
+SEARCH_JS = r"""() => [...document.querySelectorAll("li .Book")].map(book => {
+    const text = name => (book.querySelector(`[data-testid="${name}"]`)?.textContent ?? "")
+        .replace(/\s+/g, " ").trim();
+    const digits = name => text(name).replace(/\D/g, "");
+    const href = book.querySelector("a[href*='/book/show/']")?.getAttribute("href") ?? "";
+    const shelf = book.querySelector("button[aria-label^='Shelved as']");
+    return {
+        book_id: href.match(/\/book\/show\/(\d+)/)?.[1] ?? "",
+        title: text("book-item-title"),
+        author: text("book-item-contributors"),
+        avg_rating: text("book-item-rating"),
+        ratings: digits("book-item-ratings-count"),
+        published: text("book-item-publication-year").match(/\d{4}/)?.[0] ?? "",
+        editions: digits("book-item-editions-count"),
+        my_shelf: shelf?.getAttribute("aria-label").match(/'(.+?)'/)?.[1] ?? "",
+    };
+})"""
+
+
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
+async def search_books(query: str) -> str:
+    """Search all of Goodreads for a book by title, author or both.
+
+    Use this to get the book_id of a book that isn't on the user's shelves, such as one
+    they want to add. For books already on a shelf, get_shelf is better.
+
+    Returns up to 20 results as CSV: book_id, title, author, avg_rating, ratings (how
+    many), published, editions, and my_shelf (the user's shelf, if it's on one).
+    Columns are left out when empty for every result. The same title can belong to
+    different books, so check the author, and ask the user if it's not clear which one
+    they mean.
+    """
+    async with browser_lock, browser_page() as tab:
+        await tab.goto(
+            f"{HOME_URL}search?{urlencode({'q': query})}", wait_until="domcontentloaded"
+        )
+        try:
+            await tab.wait_for_selector("li .Book", timeout=15_000)
+        except PlaywrightTimeout:
+            DEBUG_HTML.write_text(await tab.content(), encoding="utf-8")
+            raise RuntimeError(
+                f"No results were found for '{query}', or the page couldn't be read. "
+                f"Try other words. The page was saved to {DEBUG_HTML}."
+            ) from None
+        await tab.wait_for_timeout(4_000)  # The user's own shelves load afterwards.
+        books = await tab.evaluate(SEARCH_JS)
+    return f"{len(books)} results for '{query}'\n\n{to_csv(books)}"
 
 
 # Changes the user has been shown but hasn't approved yet.
@@ -683,6 +740,107 @@ async def rate_book(
     return await save_review(book_id, rating, review, add_to_feed, confirmed, False)
 
 
+# What the shelves are called in Goodreads' shelf menu.
+SHELF_NAMES = {
+    "to-read": "Want to Read",
+    "currently-reading": "Currently Reading",
+    "read": "Read",
+    "did-not-finish": "Did Not Finish",
+}
+
+
+async def open_book_page(tab, book_id):
+    """Open a book's page. Returns its title, its shelf and the shelf menu's button."""
+    await open_page(tab, f"{HOME_URL}book/show/{book_id}", "h1")
+    await tab.wait_for_timeout(5_000)  # The user's own shelf loads afterwards.
+    title = (await tab.title()).split(" | Goodreads")[0].strip()
+    shelved = tab.locator("button[aria-label^='Shelved as']:visible").first
+    if await shelved.count():
+        label = await shelved.get_attribute("aria-label")
+        return title, re.search(r"'(.+?)'", label)[1], shelved
+    # The arrow next to "Want to Read". It opens the menu without saving anything.
+    arrow = tab.locator(
+        "button[aria-label*='choose a shelf for this book' i]:visible"
+    ).first
+    if await arrow.count():
+        return title, None, arrow
+    DEBUG_HTML.write_text(await tab.content(), encoding="utf-8")
+    raise RuntimeError(
+        f"No shelf button was found for {title}. The user may need to run "
+        f"'python server.py login'. The page was saved to {DEBUG_HTML}."
+    )
+
+
+@mcp.tool(annotations=CHANGES_ACCOUNT)
+async def set_shelf(
+    book_id: int,
+    shelf: Literal["to-read", "currently-reading", "read", "did-not-finish"],
+    confirmed: bool = False,
+) -> str:
+    """Add a book to one of the user's Goodreads shelves, or move it to another.
+
+    "to-read" is Want to Read. Use it when the user wants to remember a book for later.
+    Use "read" only for books they finished in the past: if they just finished a book
+    they were reading, use finish_book. This can't remove a book from all shelves.
+
+    Get book_id from search_books, or from get_shelf if it's already on a shelf. If more
+    than one book could match, ask which one they mean.
+
+    The first call usually saves nothing and returns a preview. Show it to the user,
+    and only once they agree, call again with the same values and confirmed=true.
+    Never set confirmed without the user's answer to that preview. If the result is
+    unclear, do not call again: tell the user to check Goodreads.
+    """
+    name = SHELF_NAMES[shelf]
+    async with browser_lock, browser_page() as tab:
+        title, before, menu_button = await open_book_page(tab, book_id)
+        current = (before or "").lower()
+        if current == name.lower():
+            return f"{title} is already on {before}. Nothing was changed."
+
+        change = (book_id, "shelf", name, before)
+        leaves_read = current == "read"
+        if (ask_before_changes() or leaves_read) and not (
+            confirmed and change in previews
+        ):
+            previews.add(change)
+            return (
+                f"NOT SAVED YET. {title}: {before or 'not on a shelf'} -> {name}. "
+                + ("The user has already READ this book, so point that out. "
+                   if leaves_read else "")
+                + "Ask the user to confirm. If they'd rather not be asked each time, "
+                "they can run 'python server.py ask off' themselves."
+            )
+        previews.discard(change)
+
+        try:
+            await menu_button.click(timeout=10_000)
+            choice = tab.locator("[role=dialog] .WTRStepShelving").get_by_role(
+                "button", name=name, exact=True
+            )
+            await choice.click(trial=True, timeout=10_000)  # Check it can be clicked.
+        except PlaywrightTimeout:
+            raise RuntimeError(
+                "The shelf menu looks different than expected. Nothing was changed."
+            ) from None
+
+        forget(HOME, "currently-reading", "to-read", "read")
+        unclear = (
+            f"The change to {title} was sent, but it's unclear whether Goodreads saved "
+            "it. Do not try again. Ask the user to check Goodreads."
+        )
+        try:
+            await choice.click(timeout=5_000)
+            await tab.wait_for_timeout(4_000)
+            _, after, _ = await open_book_page(tab, book_id)
+        except (PlaywrightError, RuntimeError):
+            raise RuntimeError(unclear) from None
+
+    if (after or "").lower() != name.lower():
+        raise RuntimeError(f"{unclear} It now shows {after or 'no shelf'}.")
+    return f"Saved. {title}: {before or 'not on a shelf'} -> {after}"
+
+
 async def try_tool(tool, **arguments):
     try:
         print(await tool(**arguments))
@@ -748,6 +906,12 @@ if __name__ == "__main__":
             json.dumps({"ask_before_changes": sys.argv[2] == "on"}), encoding="utf-8"
         )
         print(f"Asking before changes is {sys.argv[2]}.")
+    elif sys.argv[1:2] == ["search"] and len(sys.argv) > 2:
+        asyncio.run(try_tool(search_books, query=" ".join(sys.argv[2:])))
+    elif sys.argv[1:2] == ["shelve"] and sys.argv[3:] and sys.argv[3] in SHELF_NAMES:
+        asyncio.run(try_tool(
+            set_shelf, book_id=int(sys.argv[2]), shelf=sys.argv[3]
+        ))
     elif len(sys.argv) > 1 and sys.argv[1] != "test":
         sys.exit(__doc__)
     elif sys.argv[1:2] == ["test"]:

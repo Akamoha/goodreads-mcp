@@ -1,14 +1,15 @@
 # goodreads-mcp
 
 A small MCP server, packaged as a Claude Code plugin, that lets Claude read your
-Goodreads shelves and Reading Challenge, update your reading progress, and finish,
-rate and review books. You can say things like:
+Goodreads shelves and Reading Challenge, search for books, and update your shelves,
+reading progress, ratings and reviews. You can say things like:
 
 - Which books am I currently reading, and how far along am I?
 - Which books on my Want to Read list are under 300 pages?
 - Am I on track for my reading goal, and what should I read next to reach it?
 - I read until page 270 of Dune today.
 - I just finished The Antidote. Rate it 3.5.
+- Add Solenoid by Cărtărescu to my Want to Read list.
 
 | Tool | What it returns |
 |---|---|
@@ -17,6 +18,8 @@ rate and review books. You can say things like:
 | `update_progress` | Saves your current page or percentage, and returns the progress before and after |
 | `finish_book` | Marks a book you're reading as finished today, with an optional rating and review |
 | `rate_book` | Rates or reviews a book on your Read shelf |
+| `search_books` | Up to 20 Goodreads search results, and which of your shelves each is on |
+| `set_shelf` | Adds or moves a book to Want to Read, Currently Reading, Read or Did Not Finish |
 
 It uses Playwright and Chrome to read the pages and fill in the forms.
 
@@ -30,8 +33,10 @@ python server.py ask off
 python server.py ask on
 ```
 
-Going back to an earlier page or replacing an existing review always asks. Claude
-Code's own permission prompts are separate from this setting.
+Going back to an earlier page, replacing an existing review or moving a book off your
+Read shelf always asks. Claude Code's own permission prompts are separate from this
+setting. There is no tool to remove a book, because that also deletes its rating and
+review.
 
 To try these tools without MCP, use the commands below. The book ID is the number in
 the book's Goodreads address.
@@ -40,6 +45,8 @@ the book's Goodreads address.
 python server.py update <book_id> <page>
 python server.py rate <book_id> <rating> [review]
 python server.py finish <book_id> [rating] [review]
+python server.py search <words>
+python server.py shelve <book_id> to-read|currently-reading|read|did-not-finish
 ```
 
 ## Setup
