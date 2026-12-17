@@ -1,18 +1,37 @@
 # goodreads-mcp
 
 A small MCP server, packaged as a Claude Code plugin, that lets Claude read your
-Goodreads shelves and Reading Challenge. You can ask things like:
+Goodreads shelves and Reading Challenge, and update your reading progress. You can
+say things like:
 
 - Which books am I currently reading, and how far along am I?
 - Which books on my Want to Read list are under 300 pages?
 - Am I on track for my reading goal, and what should I read next to reach it?
+- I read until page 270 of Dune today.
 
 | Tool | What it returns |
 |---|---|
 | `get_shelf` | Every book on Currently Reading, Want to Read or Read, with page counts, ratings, dates and reading progress |
 | `get_reading_challenge` | This year's goal, books completed and days left |
+| `update_progress` | Saves your current page or percentage, and returns the progress before and after |
 
-It reads the pages with Playwright and Chrome, and never changes your account.
+It uses Playwright and Chrome to read the pages and fill in the update form.
+
+## Changes to your account
+
+By default, Claude is told to show you each change and wait for your answer before
+saving it. To stop being asked, or to turn it back on:
+
+```
+python server.py ask off
+python server.py ask on
+```
+
+Going back to an earlier page always asks. Claude Code's own permission prompts are
+separate from this setting.
+
+To try an update without MCP, use `python server.py update <book_id> <page>`. The
+book ID is the number in the book's Goodreads address.
 
 ## Setup
 

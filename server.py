@@ -2,7 +2,8 @@
 
 python server.py login     sign in to Goodreads once, in a visible browser
 python server.py test      fetch everything fresh and print a summary, without MCP
-python server.py snapshot  save small parts of pages, for writing selectors
+python server.py update <book_id> <page>   try update_progress, without MCP
+python server.py ask on|off                ask before changing Goodreads (default on)
 python server.py           run the MCP server (your MCP client does this)
 """
 import asyncio
@@ -41,16 +42,23 @@ SHELF_URL_FILE = PROFILE_DIR / "shelf_url.txt"
 CACHE_FILE = PROFILE_DIR / "cache.json"
 HOME = "home"
 
+# Only the user changes this, with the ask command. There is no tool for it.
+SETTINGS_FILE = PROFILE_DIR / "settings.json"
+
 # When a page can't be read, it is saved here so the cause can be found.
 DEBUG_HTML = PROFILE_DIR / "debug.html"
 
 Shelf = Literal["currently-reading", "to-read", "read"]
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
+CHANGES_ACCOUNT = ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True, openWorldHint=True
+)
 
 mcp = FastMCP(
     "goodreads",
     instructions=(
-        "Reads the user's own Goodreads shelves and Reading Challenge. For general "
+        "Reads the user's own Goodreads shelves and Reading Challenge, and updates "
+        "their reading progress. For general "
         "questions about a book, such as what it is about, answer from general "
         "knowledge or the web first instead of using these tools."
     ),
@@ -155,8 +163,8 @@ HOME_JS = r"""() => {
 }"""
 
 
-async def fetch_home(page):
-    """Get reading progress and the Reading Challenge, which are both on the homepage."""
+async def open_home(page):
+    """Open the homepage and show every book in its Currently Reading panel."""
     await open_page(page, HOME_URL, ".currentlyReadingShelf")
     books = page.locator(".currentlyReadingShelf .gr-book")
     see_more = page.locator(
@@ -174,20 +182,31 @@ async def fetch_home(page):
             await books.nth(shown).wait_for(timeout=3_000)
         except PlaywrightTimeout:
             continue
+
+
+async def fetch_home(page):
+    """Get reading progress and the Reading Challenge, which are both on the homepage."""
+    await open_home(page)
     return await page.evaluate(HOME_JS)
 
 
-def read_cache():
+def read_json(file):
     try:
-        return json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+        return json.loads(file.read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
         return {}
+
+
+def save_to_cache(key, data):
+    cache = read_json(CACHE_FILE)
+    cache[key] = {"fetched_at": time.time(), "data": data}
+    CACHE_FILE.write_text(json.dumps(cache), encoding="utf-8")
 
 
 async def load(*keys, refresh=False):
     """Return the saved entry for each key, fetching those that are missing or old."""
     async with browser_lock:
-        cache = read_cache()
+        cache = read_json(CACHE_FILE)
         oldest = time.time() - CACHE_SECONDS
         needed = [
             key for key in keys
@@ -199,8 +218,8 @@ async def load(*keys, refresh=False):
                     data = await (
                         fetch_home(page) if key == HOME else fetch_shelf(page, key)
                     )
-                    cache[key] = {"fetched_at": time.time(), "data": data}
-                    CACHE_FILE.write_text(json.dumps(cache), encoding="utf-8")
+                    save_to_cache(key, data)
+            cache = read_json(CACHE_FILE)
         return [cache[key] for key in keys]
 
 
@@ -273,6 +292,167 @@ async def get_reading_challenge(refresh: bool = False) -> dict[str, str | int]:
     }
 
 
+# Changes the user has been shown but hasn't approved yet.
+previews = set()
+
+
+def ask_before_changes():
+    return read_json(SETTINGS_FILE).get("ask_before_changes") is not False
+
+
+async def find_current_book(page, book_id):
+    """Find a book in the homepage's Currently Reading panel."""
+    books = page.locator(".currentlyReadingShelf .gr-book")
+    for i in range(await books.count()):
+        link = books.nth(i).locator("a[href*='/book/show/']").first
+        href = await link.get_attribute("href")
+        if re.search(r"/book/show/(\d+)", href)[1] == str(book_id):
+            return books.nth(i)
+    raise RuntimeError(
+        f"Book {book_id} isn't in Currently Reading on the Goodreads homepage. "
+        "Nothing was changed."
+    )
+
+
+async def open_progress_form(book):
+    form = book.locator(".longTextPopupForm")
+    # Leaves out the form's own button of the same name, so a retry can't submit it.
+    button = book.locator("button:not(.longTextPopupForm__submitButton)").filter(
+        has_text=re.compile(r"^\s*Update progress\s*$")
+    )
+    # A click can be ignored while the page is still starting up.
+    for _ in range(5):
+        try:
+            await button.click(timeout=3_000)
+            await form.wait_for(timeout=3_000)
+        except PlaywrightTimeout:
+            pass
+        if await form.count():
+            return form
+    raise RuntimeError("The update form didn't open. Nothing was changed.")
+
+
+@mcp.tool(annotations=CHANGES_ACCOUNT)
+async def update_progress(
+    book_id: int,
+    page: int | None = None,
+    percent: int | None = None,
+    confirmed: bool = False,
+) -> str:
+    """Update how far the user has read in a book they are currently reading.
+
+    Get book_id from get_shelf("currently-reading"), matching the title the user
+    gave. If more than one book could match, ask which one they mean. Give either
+    page or percent, whichever the user said.
+
+    The first call usually saves nothing and returns a preview. Show it to the user,
+    and only once they agree, call again with the same values and confirmed=true.
+    Never set confirmed without the user's answer to that preview.
+
+    This does not mark a book as finished. If the result is unclear, do not call
+    again: tell the user to check Goodreads, since a repeat could post twice.
+    """
+    if (page is None) == (percent is None):
+        raise RuntimeError("Give either page or percent, not both.")
+    unit, value = ("page", page) if percent is None else ("percent", percent)
+    if value < 1 or (unit == "percent" and value > 100):
+        raise RuntimeError(f"{value} isn't a valid {unit}. Nothing was changed.")
+
+    async with browser_lock, browser_page() as tab:
+        await open_home(tab)
+        book = await find_current_book(tab, book_id)
+        title = (await book.locator(".gr-book__title").inner_text()).strip()
+        bar = book.locator(".gr-progressBar")
+        before = (await bar.inner_text()).strip() if await bar.count() else "not started"
+        form = await open_progress_form(book)
+
+        # The bar looks like "150/256 (59%)" and the form says "of 256".
+        numbers = before.replace(",", "")
+        pages = re.search(r"(\d+)\s*/\s*(\d+)", numbers)
+        percentage = re.search(r"(\d+)\s*%", numbers)
+        form_text = (await form.inner_text()).replace(",", "")
+        total = re.search(r"\bof\s+(\d+)", form_text)
+        total = int(pages[2] if pages else total[1]) if pages or total else None
+        current = pages if unit == "page" else percentage
+        backwards = bool(current) and value < int(current[1])
+
+        if unit == "page" and total and value > total:
+            raise RuntimeError(
+                f"{title} has {total} pages on Goodreads, so page {value} is past the "
+                "end. Nothing was changed. The user's copy may be another edition, in "
+                "which case percent works better."
+            )
+        if current and value == int(current[1]):
+            return f"{title} is already at {before}. Nothing was changed."
+
+        change = (book_id, unit, value, before)
+        if (ask_before_changes() or backwards) and not (
+            confirmed and change in previews
+        ):
+            previews.add(change)
+            return (
+                f"NOT SAVED YET. {title}: {before} -> {unit} {value}"
+                + (f" of {total}" if unit == "page" and total else "")
+                + (". This goes BACKWARDS, so point that out" if backwards else "")
+                + ". Ask the user to confirm. If they'd rather not be asked each time, "
+                "they can run 'python server.py ask off' themselves."
+            )
+        previews.discard(change)
+
+        try:
+            symbol = re.compile(r"^\s*[#]\s*$" if unit == "page" else r"^\s*%\s*$")
+            toggle = form.locator(".buttonToggle").filter(has_text=symbol)
+            if await toggle.is_enabled(timeout=5_000):  # The one in use is disabled.
+                await toggle.click(timeout=5_000)
+                await form.locator(".buttonToggle[disabled]").filter(
+                    has_text=symbol
+                ).wait_for(timeout=5_000)
+            box = form.locator(".updateReadingProgress__headerInput")
+            await box.fill(str(value), timeout=5_000)
+            if await box.input_value() != str(value):
+                raise RuntimeError("The form didn't accept the number. Nothing was changed.")
+            submit = form.locator(".longTextPopupForm__submitButton")
+            await submit.click(trial=True, timeout=5_000)  # Check it can be clicked.
+        except PlaywrightTimeout:
+            raise RuntimeError(
+                "The update form looks different than expected. Nothing was changed."
+            ) from None
+
+        unclear = (
+            f"The update to {title} was sent, but it's unclear whether Goodreads saved "
+            "it. Do not try again. Ask the user to check Goodreads."
+        )
+        # Forget the old progress first, so it can't look like the update failed.
+        cache = read_json(CACHE_FILE)
+        cache.pop(HOME, None)
+        CACHE_FILE.write_text(json.dumps(cache), encoding="utf-8")
+        try:
+            await submit.click(timeout=5_000)
+            await form.wait_for(state="detached", timeout=15_000)
+            home = await fetch_home(tab)
+        except (PlaywrightError, RuntimeError):
+            raise RuntimeError(unclear) from None
+        save_to_cache(HOME, home)
+
+    after = home["progress"].get(str(book_id), "no progress")
+    saved = re.search(
+        r"(\d+)\s*/" if unit == "page" else r"(\d+)\s*%", after.replace(",", "")
+    )
+    rounding = 0 if unit == "page" else 1  # Goodreads may store the nearest page.
+    if not saved or abs(int(saved[1]) - value) > rounding:
+        raise RuntimeError(f"{unclear} It now shows {after}, and showed {before} before.")
+    return f"Saved. {title}: {before} -> {after}"
+
+
+async def update(book_id, page):
+    try:
+        print(await update_progress(book_id, page=page))
+        if previews and input("Save this? [y/N] ").strip().lower() == "y":
+            print(await update_progress(book_id, page=page, confirmed=True))
+    except RuntimeError as error:
+        sys.exit(f"FAILED: {error}")
+
+
 async def test():
     shelves = ["currently-reading", "to-read", "read"]
     try:
@@ -308,88 +488,19 @@ async def login():
     CACHE_FILE.unlink(missing_ok=True)  # It may belong to another account.
     print("Done. Run 'python server.py test' to check it.")
 
-# Finds the parts of a page that snapshot saves, and strips anything sensitive.
-SNAPSHOT_JS = r"""part => {
-    const clean = el => {
-        const copy = el.cloneNode(true);
-        copy.querySelectorAll(
-            "script, style, noscript, iframe, input[type=hidden], td.notes"
-        ).forEach(e => e.remove());
-        for (const e of [copy, ...copy.querySelectorAll("*")]) {
-            for (const {name, value} of [...e.attributes]) {
-                if (/^on|token|csrf|nonce/i.test(name) || value.length > 500) {
-                    e.removeAttribute(name);
-                }
-            }
-        }
-        return copy.outerHTML;
-    };
-    if (part === "shelf") {
-        const all = selector => [...document.querySelectorAll(selector)];
-        return [
-            ...all("#books thead"),
-            ...all("#booksBody tr.bookalike").slice(0, 2),
-            ...all("#booksBody td.rating"),
-        ].map(clean).join("\n\n");
-    }
-
-    // On the homepage, start from some visible text and widen to the panel around
-    // it. Staying narrower than half the window keeps the friends' feed out.
-    const [label, wanted] = {
-        progress: [/^update progress$/i, /(see|show|view) (more|all)/i],
-        challenge: [/^(\d{4} )?reading challenge$/i, /\d+[\s\S]*\d+[\s\S]*book/i],
-    }[part];
-    const text = el => String(el.innerText || el.value || "").trim();
-    const narrow = el => el.getBoundingClientRect().width < innerWidth / 2;
-    const found = [...document.querySelectorAll("body *")].filter(
-        el => el.getClientRects().length && label.test(text(el))
-    );
-    if (!found.length) return "";
-    let panel = found[0];
-    while (!found.every(el => panel.contains(el))) panel = panel.parentElement;
-    if (!narrow(panel)) return "";
-    for (let i = 0; i < 6 && !wanted.test(text(panel)); i++) {
-        if (!panel.parentElement || !narrow(panel.parentElement)) break;
-        panel = panel.parentElement;
-    }
-    return clean(panel);
-}"""
-
-
-async def snapshot():
-    """Save small parts of Goodreads pages, to write selectors from."""
-    read_url = shelf_address("read")
-    folder = PROFILE_DIR / "snapshot"
-    folder.mkdir(exist_ok=True)
-
-    async with async_playwright() as p:
-        context = await open_browser(p)
-        try:
-            page = await context.new_page()
-            for url, ready, parts in [
-                (HOME_URL, "text=/update progress/i", ["progress", "challenge"]),
-                (read_url, "#booksBody tr.bookalike", ["shelf"]),
-            ]:
-                await page.goto(url, wait_until="domcontentloaded")
-                try:
-                    await page.locator(ready).first.wait_for(timeout=15_000)
-                except PlaywrightTimeout:
-                    pass  # Reported below as NOT FOUND.
-                await page.wait_for_timeout(3_000)  # Let slower panels load.
-                for part in parts:
-                    html = await page.evaluate(SNAPSHOT_JS, part)
-                    (folder / f"{part}.html").write_text(html, encoding="utf-8")
-                    print(f"{part}: {f'saved, {len(html)} characters' if html else 'NOT FOUND'}")
-        finally:
-            await context.close()
-    print(f"Files are in {folder}")
-
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["login"]:
         asyncio.run(login())
-    elif sys.argv[1:] == ["snapshot"]:
-        asyncio.run(snapshot())
+    elif sys.argv[1:2] == ["update"] and len(sys.argv) == 4:
+        asyncio.run(update(int(sys.argv[2]), int(sys.argv[3])))
+    elif sys.argv[1:] in (["ask", "on"], ["ask", "off"]):
+        SETTINGS_FILE.write_text(
+            json.dumps({"ask_before_changes": sys.argv[2] == "on"}), encoding="utf-8"
+        )
+        print(f"Asking before changes is {sys.argv[2]}.")
+    elif len(sys.argv) > 1 and sys.argv[1] != "test":
+        sys.exit(__doc__)
     elif sys.argv[1:2] == ["test"]:
         asyncio.run(test())
     else:
