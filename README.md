@@ -10,17 +10,20 @@ reading progress, ratings and reviews. You can say things like:
 - I read until page 270 of Dune today.
 - I finished The Antidote a couple of days ago. Rate it 3.5.
 - Which books did I give up on?
+- Which books have I read more than once?
+- I read Siddhartha from 1 to 20 March 2024, and only once.
 - Add Solenoid by Cărtărescu to my Want to Read list.
 
 | Tool | What it returns |
 |---|---|
-| `get_shelf` | Every book on Currently Reading, Want to Read, Read or Did Not Finish, with page counts, ratings, dates and reading progress |
+| `get_shelf` | Every book on Currently Reading, Want to Read, Read or Did Not Finish, with page counts, ratings, reading progress, and the dates of each reading |
 | `get_reading_challenge` | This year's goal, books completed and days left |
 | `update_progress` | Saves your current page or percentage, and returns the progress before and after |
 | `finish_book` | Marks a book you're reading as finished, with an optional finish date, rating and review |
 | `rate_book` | Rates, reviews or sets the finish date of a book on your Read shelf |
 | `search_books` | Up to 20 Goodreads search results, and which of your shelves each is on |
-| `set_shelf` | Adds or moves a book to Want to Read, Currently Reading, Read or Did Not Finish |
+| `set_reading_dates` | Makes a book on your Read shelf read once, with the dates you give |
+| `set_shelf` | Adds or moves a book to Want to Read, Currently Reading, Read or Did Not Finish. Moving a Read book to Currently Reading asks whether to keep its old dates |
 | `remove_from_shelves` | Removes a book completely, unless it's on Read with a rating or review |
 | `remove_rated_book` | Removes a book on Read along with its rating and review, after you approve it |
 
@@ -37,7 +40,9 @@ python server.py ask on
 ```
 
 Going back to an earlier page, replacing an existing review or moving a book off your
-Read shelf always asks.
+Read shelf always asks. So does deleting a reading's dates. Moving a Read book to
+Currently Reading asks whether to keep its old dates and start a new reading, or
+clear them so it counts as a first read. Your rating and review stay either way.
 
 Removing a book doesn't follow this setting. It asks only if the book is on your Read
 shelf with a rating or review, because those can't be recovered. Claude Code then also
@@ -55,7 +60,8 @@ python server.py rate <book_id> [rating] [review] [--date=YYYY-MM-DD]
 python server.py finish <book_id> [rating] [review] [--date=YYYY-MM-DD]
 python server.py shelf <shelf>
 python server.py search <words>
-python server.py shelve <book_id> to-read|currently-reading|read|did-not-finish <words>
+python server.py dates <book_id> <finished YYYY-MM-DD> [started YYYY-MM-DD]
+python server.py shelve <book_id> to-read|currently-reading|read|did-not-finish <words> [--old-dates=keep|clear]
 python server.py remove <book_id> <words>
 ```
 
