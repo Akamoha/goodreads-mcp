@@ -168,18 +168,59 @@ async def find_did_not_finish(page):
     return name
 
 
-async def fetch_shelf(page, shelf):
-    name = await find_did_not_finish(page) if shelf == "did-not-finish" else shelf
+# How many books Goodreads says are on a shelf, from its link in the list of shelves,
+# such as "Read (70)". null if it can't be found.
+SHELF_COUNT_JS = r"""name => {
+    for (const link of document.querySelectorAll("a[href*='shelf=']")) {
+        if (new URL(link.href).searchParams.get("shelf") !== name) continue;
+        const count = link.textContent.match(/\((\d[\d,]*)\)/);
+        if (count) return Number(count[1].replace(/,/g, ""));
+    }
+    return null;
+}"""
+
+
+async def fetch_rows(page, name):
+    """Read every page of a shelf. Returns the books and Goodreads' own count."""
     books = {}
+    count = None
     page_number = 1
     while True:
         await open_page(page, shelf_address(name, page_number), "#booksBody")
+        if page_number == 1:
+            count = await page.evaluate(SHELF_COUNT_JS, name)
         rows = await page.locator("#booksBody tr.bookalike").evaluate_all(SHELF_JS)
         before = len(books)
         books.update({row["book_id"]: row for row in rows})
         if len(rows) < BOOKS_PER_PAGE or len(books) == before:
-            return list(books.values())
+            return list(books.values()), count
         page_number += 1
+
+
+async def fetch_shelf(page, shelf):
+    """Get every book on a shelf, or raise an error if any could be missing."""
+    name = await find_did_not_finish(page) if shelf == "did-not-finish" else shelf
+    # A list that doesn't match Goodreads' count is never saved. Try once more first.
+    for _ in range(2):
+        books, count = await fetch_rows(page, name)
+        if len(books) == count:
+            return books
+        if count is None:
+            break
+    DEBUG_HTML.write_text(await page.content(), encoding="utf-8")
+    if count is None:
+        raise RuntimeError(
+            f"Couldn't find how many books Goodreads says are on {shelf}, so the list "
+            f"wasn't saved. The page layout may have changed, and was saved to "
+            f"{DEBUG_HTML}."
+        )
+    if len(books) != count:
+        raise RuntimeError(
+            f"Goodreads says {shelf} has {count} books, but only {len(books)} could be "
+            f"read, so the list wasn't saved. Try again later. The page was saved to "
+            f"{DEBUG_HTML}."
+        )
+    return books
 
 
 HOME_JS = r"""() => {
@@ -244,7 +285,7 @@ def change_setting(name, value):
 
 def save_to_cache(key, data):
     cache = read_json(CACHE_FILE)
-    cache[key] = {"fetched_at": time.time(), "data": data}
+    cache[key] = {"fetched_at": time.time(), "data": data, "checked": True}
     CACHE_FILE.write_text(json.dumps(cache), encoding="utf-8")
 
 
@@ -264,6 +305,8 @@ async def load(*keys, refresh=False):
         needed = [
             key for key in keys
             if refresh or key not in cache or cache[key]["fetched_at"] < oldest
+            # Shelves saved before their count was checked could be incomplete.
+            or (key != HOME and not cache[key].get("checked"))
         ]
         if needed:
             async with browser_page() as page:
