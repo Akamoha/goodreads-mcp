@@ -6,6 +6,8 @@ python server.py ask on|off                ask before changing Goodreads (defaul
 python server.py window on|off             show Chrome while it works (default off)
 python server.py search <words>            try search_books, without MCP
 python server.py shelf <shelf>             try get_shelf, without MCP
+python server.py book <book_id>            try get_book, without MCP
+python server.py reviews <book_id> [count] try get_reviews, without MCP
 
 These try a tool without MCP, and do change Goodreads. Except for remove, they ask
 first unless you turned that off. remove asks only for rated or reviewed Read books:
@@ -23,6 +25,7 @@ python server.py           run the MCP server (your MCP client does this)
 """
 import asyncio
 import csv
+import html
 import io
 import json
 import math
@@ -30,7 +33,7 @@ import re
 import sys
 import time
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlencode
@@ -56,8 +59,17 @@ SHELF_URL_FILE = PROFILE_DIR / "shelf_url.txt"
 
 # Fetched data, by shelf name, plus HOME for what comes from the homepage.
 CACHE_FILE = PROFILE_DIR / "cache.json"
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 HOME = "home"
+
+# Book pages and their reviews, kept apart from cache.json because there can be many.
+BOOKS_CACHE_FILE = PROFILE_DIR / "books.json"
+BOOK_SECONDS = 7 * 24 * 60 * 60
+
+# Reviews: how many to return by default and at most, and how long each may be.
+REVIEWS_DEFAULT = 30
+REVIEWS_MAX = 100
+REVIEW_CHARACTERS = 1500
 
 # Only the user changes these, with the ask and window commands. No tool does.
 SETTINGS_FILE = PROFILE_DIR / "settings.json"
@@ -75,10 +87,11 @@ mcp = FastMCP(
     "goodreads",
     instructions=(
         "Reads the user's own Goodreads shelves and Reading Challenge, searches for "
-        "books, and updates their shelves, reading progress, finished books, ratings "
-        "and reviews. For general "
-        "questions about a book, such as what it is about, answer from general "
-        "knowledge or the web first instead of using these tools."
+        "books, reads a book's details, friends' opinions and readers' reviews, and "
+        "updates their shelves, reading progress, finished books, ratings and "
+        "reviews. For general questions about a book, such as what it is about, "
+        "answer from general knowledge or the web first, then offer what Goodreads "
+        "readers or the user's friends think."
     ),
 )
 
@@ -316,6 +329,11 @@ def forget(*keys):
     for key in keys:
         cache.pop(key, None)
     CACHE_FILE.write_text(json.dumps(cache), encoding="utf-8")
+    # Saved book pages include the user's shelf and rating, which may now change.
+    books = read_json(BOOKS_CACHE_FILE)
+    kept = {key: entry for key, entry in books.items() if not key.startswith("book:")}
+    if kept != books:
+        BOOKS_CACHE_FILE.write_text(json.dumps(kept), encoding="utf-8")
 
 
 async def load(*keys, refresh=False):
@@ -482,6 +500,326 @@ async def search_books(query: str) -> str:
     async with browser_lock, browser_page() as tab:
         books = await open_search(tab, query)
     return f"{len(books)} results for '{query}'\n\n{to_csv(books)}"
+
+
+async def load_book_page(key, max_age, fetch, refresh, enough=lambda data: True):
+    """Return the saved entry for key, or fetch it with fetch(tab) and save it."""
+    async with browser_lock:
+        saved = read_json(BOOKS_CACHE_FILE).get(key)
+        if (
+            saved and not refresh
+            and saved.get("version") == CACHE_VERSION
+            and saved["fetched_at"] > time.time() - max_age
+            and enough(saved["data"])
+        ):
+            return saved
+        async with browser_page() as tab:
+            data = await fetch(tab)
+        entry = {"fetched_at": time.time(), "data": data, "version": CACHE_VERSION}
+        oldest = time.time() - BOOK_SECONDS
+        books = {
+            k: v for k, v in read_json(BOOKS_CACHE_FILE).items()
+            if v.get("fetched_at", 0) > oldest  # So the file doesn't keep growing.
+        }
+        books[key] = entry
+        BOOKS_CACHE_FILE.write_text(json.dumps(books), encoding="utf-8")
+        return entry
+
+
+async def read_page_data(tab, url):
+    """Open a book page and return the data Goodreads builds it from, by record."""
+    await open_page(tab, url, "#__NEXT_DATA__")
+    raw = await tab.evaluate(
+        '() => document.getElementById("__NEXT_DATA__")?.textContent ?? ""'
+    )
+    try:
+        return json.loads(raw)["props"]["pageProps"]["apolloState"]
+    except (ValueError, KeyError, TypeError):
+        DEBUG_HTML.write_text(await tab.content(), encoding="utf-8")
+        raise RuntimeError(
+            f"Could not read the data in {tab.url}. The page layout may have changed. "
+            f"The page was saved to {DEBUG_HTML}."
+        ) from None
+
+
+def find(records, value):
+    """Follow a link from one record to another, such as from a review to its author."""
+    if isinstance(value, dict) and "__ref" in value:
+        return records.get(value["__ref"]) or {}
+    return value or {}
+
+
+def query_result(records, name):
+    for key, value in records.get("ROOT_QUERY", {}).items():
+        if key == name or key.startswith(name + "("):
+            return value
+    return None
+
+
+def to_date(milliseconds):
+    if milliseconds is None:
+        return ""
+    # fromtimestamp fails for dates before 1970 on Windows, so count from 1970.
+    return (date(1970, 1, 1) + timedelta(milliseconds=milliseconds)).isoformat()
+
+
+def plain_text(value):
+    """Turn a review or description from HTML into text, cutting long ones short."""
+    text = re.sub(r"<br\s*/?>", "\n", value or "", flags=re.I)
+    text = html.unescape(re.sub(r"<[^>]+>", "", text))
+    return shorten(re.sub(r"\n{3,}", "\n\n", text).strip())
+
+
+def shorten(text):
+    if len(text) <= REVIEW_CHARACTERS:
+        return text
+    return f"{text[:REVIEW_CHARACTERS].rstrip()}... [cut short, {len(text)} characters]"
+
+
+def stars(review):
+    # Goodreads keeps quarter stars in preciseRating. 0 means stars weren't given.
+    return review.get("preciseRating") or review.get("rating") or None
+
+
+def names(edges, count):
+    found = [find({}, edge.get("node")).get("name", "") for edge in edges or []]
+    found = [name for name in found if name]
+    more = (count or 0) - len(found)
+    return found + [f"and {more} more"] if more > 0 else found
+
+
+def star_label(count):
+    return "1 star" if count == 1 else f"{count} stars"
+
+
+def read_book(records):
+    book = find(records, query_result(records, "getBookByLegacyId"))
+    if not book:
+        raise RuntimeError("The book page has no book details. Check the book_id.")
+    work = find(records, book.get("work"))
+    details = book.get("details") or {}
+    stats = work.get("stats") or {}
+    work_details = work.get("details") or {}
+    author = find(records, (book.get("primaryContributorEdge") or {}).get("node"))
+    description = book.get('description({"stripped":true})') or book.get("description")
+
+    # The user's own shelf and rating.
+    my_shelving = find(records, book.get("viewerShelving"))
+    my_review = find(records, my_shelving.get("review"))
+
+    # Friends and people the user follows.
+    friends_reviews = []
+    connection = query_result(records, "getWorkSocialReviews") or {}
+    for edge in connection.get("edges") or []:
+        review = find(records, edge.get("node"))
+        if not review or review.get("id") == my_review.get("id"):
+            continue
+        friends_reviews.append({
+            "name": find(records, review.get("creator")).get("name", ""),
+            "stars": stars(review),
+            "date": to_date(review.get("createdAt")),
+            "likes": review.get("likeCount") or 0,
+            "has_spoilers": bool(review.get("spoilerStatus")),
+            "text": plain_text(review.get("text")),
+        })
+    friends_ratings, friends_shelves = {}, {}
+    for signal in query_result(records, "getWorkSocialSignals") or []:
+        who = names(signal.get("edges"), signal.get("count"))
+        if signal.get("__typename") == "RatingsSocialSignal" and who:
+            friends_ratings[star_label(signal.get("rating"))] = who
+        elif signal.get("__typename") == "ShelvingsSocialSignal" and who:
+            friends_shelves[signal.get("displayName") or signal.get("shelfName")] = who
+
+    distribution = stats.get("ratingsCountDist") or []
+    return {
+        "book_id": book.get("legacyId"),
+        "title": book.get("titleComplete") or book.get("title", ""),
+        "author": author.get("name", ""),
+        "series": [
+            f"{find(records, s.get('series')).get('title', '')} #{s.get('userPosition')}"
+            for s in book.get("bookSeries") or []
+        ],
+        "genres": [
+            g["genre"]["name"] for g in book.get("bookGenres") or [] if g.get("genre")
+        ],
+        "description": plain_text(description),
+        "pages": details.get("numPages"),
+        "format": details.get("format"),
+        "this_edition_published": to_date(details.get("publicationTime")),
+        "publisher": details.get("publisher"),
+        "first_published": to_date(work_details.get("publicationTime")),
+        "awards": [
+            " ".join(filter(None, [
+                a.get("name"), a.get("category"),
+                (a.get("designation") or "").lower(), to_date(a.get("awardedAt"))[:4],
+            ]))
+            for a in work_details.get("awardsWon") or []
+        ],
+        "avg_rating": stats.get("averageRating"),
+        "ratings": stats.get("ratingsCount"),
+        "ratings_by_stars": {
+            star_label(stars_given): count
+            for stars_given, count in zip(range(1, 6), distribution)
+        },
+        "text_reviews": stats.get("textReviewsCount"),
+        "my_shelf": (my_shelving.get("shelf") or {}).get("displayName", ""),
+        "my_rating": stars(my_review),
+        "friends_reviews": friends_reviews,
+        "friends_ratings_without_review": friends_ratings,
+        "friends_shelves": friends_shelves,
+        "url": f"{HOME_URL}book/show/{book.get('legacyId')}",
+    }
+
+
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
+async def get_book(book_id: int, refresh: bool = False) -> dict:
+    """Get a book's Goodreads details, the user's shelf for it and what friends think.
+
+    Returns title, author, series, genres, description, pages, format, publication
+    dates, awards, average rating with how many ratings at each star, the user's
+    shelf and rating (my_shelf, my_rating), and their friends' reviews, star ratings
+    and shelves for it. Use it for Goodreads-specific facts, such as the rating, page
+    count or what the user's friends thought. For what a book is about, general
+    knowledge is usually enough. To summarise what readers in general say, use
+    get_reviews. Get the book_id from get_shelf or search_books.
+
+    Results are saved for 7 days, and dropped when the user changes anything with
+    these tools. Set refresh only if the user asks for the latest data or says they
+    changed something on Goodreads since the time shown.
+    """
+    async def fetch(tab):
+        return read_book(await read_page_data(tab, f"{HOME_URL}book/show/{book_id}"))
+
+    entry = await load_book_page(f"book:{book_id}", BOOK_SECONDS, fetch, refresh)
+    return {**entry["data"], "fetched": fetched_at(entry)}
+
+
+# Reads the review cards on a book's reviews page. Parts marked as spoilers are
+# hidden on the page, so they're kept but marked in the text.
+REVIEWS_JS = r"""() => [...document.querySelectorAll("article.ReviewCard")].map(card => {
+    const tidy = value => (value ?? "").replace(/[ \t]+/g, " ").trim();
+    const formatted = card.querySelector(".ReviewText .Formatted");
+    let text = "";
+    if (formatted) {
+        const copy = formatted.cloneNode(true);
+        copy.querySelectorAll("label.spoiler")
+            .forEach(part => part.replaceWith(`[spoiler: ${part.textContent}]`));
+        copy.querySelectorAll("input").forEach(input => input.remove());
+        copy.querySelectorAll("br").forEach(br => br.replaceWith("\n"));
+        text = tidy(copy.textContent).replace(/\n{3,}/g, "\n\n");
+    }
+    const rating = card.querySelector(".ShelfStatus [aria-label^='Rating ']");
+    const likes = [...card.querySelectorAll(".SocialFooter__statsContainer button")]
+        .map(button => button.textContent).find(label => /like/i.test(label)) ?? "";
+    const link = card.querySelector(".ReviewCard__row a[href*='/review/show/']");
+    return {
+        id: link?.getAttribute("href").match(/review\/show\/(\d+)/)?.[1] ?? "",
+        name: tidy(card.querySelector(".ReviewerProfile__name")?.textContent),
+        stars: Number(rating?.getAttribute("aria-label").match(/Rating (\d)/)?.[1]) || null,
+        date: tidy(link?.textContent),
+        likes: Number(likes.replace(/\D/g, "")) || 0,
+        has_spoilers: !!formatted?.querySelector("label.spoiler"),
+        text,
+    };
+})"""
+
+
+FIRST_REVIEW_JS = r"""() => document.querySelector("article.ReviewCard")
+    ?.querySelector("a[href*='/review/show/']")?.getAttribute("href") ?? null"""
+
+
+async def fetch_reviews(tab, book_id, wanted):
+    records = await read_page_data(tab, f"{HOME_URL}book/show/{book_id}/reviews")
+    total = (query_result(records, "getReviews") or {}).get("totalCount") or 0
+    book = find(records, query_result(records, "getBookByLegacyId"))
+    title = book.get("titleComplete") or book.get("title") or f"Book {book_id}"
+    cards = tab.locator("article.ReviewCard")
+    if total:
+        try:
+            await cards.first.wait_for(timeout=15_000)
+        except PlaywrightTimeout:
+            DEBUG_HTML.write_text(await tab.content(), encoding="utf-8")
+            raise RuntimeError(
+                f"No reviews could be read on {tab.url}. The page layout may have "
+                f"changed. The page was saved to {DEBUG_HTML}."
+            ) from None
+
+    # "Show more reviews" replaces the reviews on the page with the next ones, so
+    # they're collected after each click.
+    more = tab.locator("button", has=tab.locator('[data-testid="loadMore"]'))
+    reviews, seen = [], set()
+    while True:
+        shown = await tab.evaluate(REVIEWS_JS)
+        for review in shown:
+            key = review.pop("id") or (review["name"], review["date"])
+            if key not in seen:
+                seen.add(key)
+                reviews.append({
+                    **review,
+                    "name": html.unescape(review["name"]),
+                    "text": shorten(review["text"]),
+                })
+        if len(reviews) >= wanted or not shown or not await more.count():
+            break
+        first_link = await tab.evaluate(FIRST_REVIEW_JS)
+        await more.first.click()
+        try:
+            await tab.wait_for_function(
+                f"""([link, count]) => {{
+                    const now = ({FIRST_REVIEW_JS})();
+                    const cards = document.querySelectorAll("article.ReviewCard");
+                    return cards.length > count || (now && now !== link);
+                }}""",
+                arg=[first_link, len(shown)], timeout=15_000,
+            )
+        except PlaywrightTimeout:
+            break  # Return what has loaded rather than fail.
+    return {
+        "title": title,
+        "total": total,
+        "reviews": reviews[:REVIEWS_MAX],
+        "no_more": not await more.count(),
+    }
+
+
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
+async def get_reviews(
+    book_id: int, count: int = REVIEWS_DEFAULT, refresh: bool = False
+) -> dict:
+    """Get Goodreads readers' reviews of a book, to summarise what people think.
+
+    Returns reviews in Goodreads' own order (most popular first, a mix of high and
+    low ratings): reviewer name, stars (1-5, null if none given), date, likes,
+    has_spoilers, and the text, cut short after 1500 characters. Parts marked as
+    spoilers are kept, written as [spoiler: ...], so leave them out of a summary
+    unless the user has read the book or asks for spoilers. For friends' reviews,
+    use get_book instead. Get the book_id from get_shelf or search_books.
+
+    count is how many to get: 30 by default, at most 100. Ask for more only when the
+    user wants a deeper look, since each extra 30 means loading more from Goodreads.
+
+    Results are saved for 4 hours. Set refresh only if the user asks for the latest
+    reviews.
+    """
+    wanted = max(1, min(count, REVIEWS_MAX))
+
+    def enough(data):
+        return len(data["reviews"]) >= wanted or data["no_more"]
+
+    async def fetch(tab):
+        return await fetch_reviews(tab, book_id, wanted)
+
+    entry = await load_book_page(
+        f"reviews:{book_id}", CACHE_SECONDS, fetch, refresh, enough
+    )
+    data = entry["data"]
+    return {
+        "title": data["title"],
+        "reviews_on_goodreads": data["total"],
+        "returned": min(wanted, len(data["reviews"])),
+        "fetched": fetched_at(entry),
+        "reviews": data["reviews"][:wanted],
+    }
 
 
 # Changes the user has been shown but hasn't approved yet.
@@ -1513,6 +1851,13 @@ async def test():
         sys.exit(f"FAILED: {error}")
 
 
+async def try_reader(tool, **arguments):
+    try:
+        print(json.dumps(await tool(**arguments), indent=1, ensure_ascii=False))
+    except RuntimeError as error:
+        sys.exit(f"FAILED: {error}")
+
+
 async def login():
     print("Sign in to Goodreads in the Chrome window. It closes by itself when done.")
     async with browser_page(show_window=True) as page:
@@ -1533,6 +1878,7 @@ async def login():
         f"{MY_BOOKS_URL}/{user_id}?shelf=currently-reading", encoding="utf-8"
     )
     CACHE_FILE.unlink(missing_ok=True)  # It may belong to another account.
+    BOOKS_CACHE_FILE.unlink(missing_ok=True)
     print("Done. Run 'python server.py test' to check it.")
 
 
@@ -1581,6 +1927,14 @@ if __name__ == "__main__":
             book_id=int(sys.argv[2]),
             finished_on=date.fromisoformat(sys.argv[3]),
             started_on=date.fromisoformat(sys.argv[4]) if sys.argv[4:] else None,
+        ))
+    elif sys.argv[1:2] == ["book"] and len(sys.argv) == 3:
+        asyncio.run(try_reader(get_book, book_id=int(sys.argv[2])))
+    elif sys.argv[1:2] == ["reviews"] and 3 <= len(sys.argv) <= 4:
+        asyncio.run(try_reader(
+            get_reviews,
+            book_id=int(sys.argv[2]),
+            count=int(sys.argv[3]) if sys.argv[3:] else REVIEWS_DEFAULT,
         ))
     elif len(sys.argv) > 1 and sys.argv[1] != "test":
         sys.exit(__doc__)

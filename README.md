@@ -1,8 +1,9 @@
 # goodreads-mcp
 
 A small MCP server, packaged as a Claude Code plugin, that lets Claude read your
-Goodreads shelves and Reading Challenge, search for books, and update your shelves,
-reading progress, ratings and reviews. You can say things like:
+Goodreads shelves and Reading Challenge, search for books, read what friends and other
+readers think of a book, and update your shelves, reading progress, ratings and
+reviews. You can say things like:
 
 - Which books am I currently reading, and how far along am I?
 - Which books on my Want to Read list are under 300 pages?
@@ -13,6 +14,8 @@ reading progress, ratings and reviews. You can say things like:
 - Which books have I read more than once?
 - I read Siddhartha from 1 to 20 March 2024, and only once.
 - Add Solenoid by Cărtărescu to my Want to Read list.
+- How long is Dune Messiah, and did any of my friends like it?
+- What do readers dislike about Dune?
 
 | Tool | What it returns |
 |---|---|
@@ -22,6 +25,8 @@ reading progress, ratings and reviews. You can say things like:
 | `finish_book` | Marks a book you're reading as finished, with an optional finish date, rating and review |
 | `rate_book` | Rates, reviews or sets the finish date of a book on your Read shelf |
 | `search_books` | Up to 20 Goodreads search results, and which of your shelves each is on |
+| `get_book` | A book's details (series, genres, pages, dates, awards, ratings), your shelf and rating, and your friends' reviews, ratings and shelves |
+| `get_reviews` | Readers' reviews of a book, most popular first: 30 by default, up to 100, with spoilers marked |
 | `set_reading_dates` | Makes a book on your Read shelf read once, with the dates you give |
 | `set_shelf` | Adds or moves a book to Want to Read, Currently Reading, Read or Did Not Finish. Moving a Read book to Currently Reading asks whether to keep its old dates |
 | `remove_from_shelves` | Removes a book completely, unless it's on Read with a rating or review |
@@ -60,6 +65,8 @@ python server.py rate <book_id> [rating] [review] [--date=YYYY-MM-DD]
 python server.py finish <book_id> [rating] [review] [--date=YYYY-MM-DD]
 python server.py shelf <shelf>
 python server.py search <words>
+python server.py book <book_id>
+python server.py reviews <book_id> [count]
 python server.py dates <book_id> <finished YYYY-MM-DD> [started YYYY-MM-DD]
 python server.py shelve <book_id> to-read|currently-reading|read|did-not-finish <words> [--old-dates=keep|clear]
 python server.py remove <book_id> <words>
@@ -110,8 +117,9 @@ Or add this to `~/.claude/settings.json`, then start a new session:
 - Chrome opens off-screen while a tool is working, so you may see it in the taskbar.
   It isn't headless, because Goodreads returns an empty page to headless Chrome. To
   watch it work, run `python server.py window on`.
-- Data is saved for 4 hours, to avoid loading Goodreads more than needed. Ask for
-  the latest data to fetch it sooner.
+- Data is saved for 4 hours, to avoid loading Goodreads more than needed. Book
+  details are saved for 7 days, but dropped whenever a tool changes your account.
+  Ask for the latest data to fetch it sooner.
 - Your sign-in cookies, shelf address and saved data are in `~/.goodreads-mcp`,
   outside this repo. If a page can't be read, a copy is saved there too. Keep that
   folder private.
