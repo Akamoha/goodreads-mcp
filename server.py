@@ -35,7 +35,7 @@ from mcp.types import ToolAnnotations
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
-from goodreads.approvals import Approvals
+from goodreads.approvals import Approvals, add_preview_rules, asking_rules, saved_note
 from goodreads.browser import (
     MY_BOOKS_URL, browser_lock, browser_page, clear_old_readings, click_finished,
     click_rating, fetch_home, fetch_reviews, find_current_book, load, load_book_page,
@@ -59,6 +59,10 @@ CHANGES_ACCOUNT = ToolAnnotations(
     readOnlyHint=False, destructiveHint=True, openWorldHint=True
 )
 
+# Each chat starts its own server, so this is the setting when the chat began. The
+# tools still check the setting itself each time they make a change.
+ASKING_AT_START = ask_before_changes()
+
 mcp = FastMCP(
     "goodreads",
     instructions=(
@@ -67,7 +71,7 @@ mcp = FastMCP(
         "updates their shelves, reading progress, finished books, ratings and "
         "reviews. For general questions about a book, such as what it is about, "
         "answer from general knowledge or the web first, then offer what Goodreads "
-        "readers or the user's friends think."
+        "readers or the user's friends think. " + asking_rules(ASKING_AT_START)
     ),
 )
 
@@ -218,6 +222,7 @@ approvals = Approvals()
 
 
 @mcp.tool(annotations=CHANGES_ACCOUNT)
+@add_preview_rules(ASKING_AT_START)
 async def update_progress(
     book_id: int,
     page: int | None = None,
@@ -230,12 +235,8 @@ async def update_progress(
     gave. If more than one book could match, ask which one they mean. Give either
     page or percent, whichever the user said.
 
-    The first call usually saves nothing and returns a preview. Show it to the user,
-    and only once they agree, call again with the same values and confirmed=true.
-    Never set confirmed without the user's answer to that preview.
-
-    This does not mark a book as finished. If the result is unclear, do not call
-    again: tell the user to check Goodreads, since a repeat could post twice.
+    This does not mark a book as finished. A repeated update could post twice in
+    friends' feeds.
     """
     if (page is None) == (percent is None):
         raise RuntimeError("Give either page or percent, not both.")
@@ -313,7 +314,7 @@ async def update_progress(
     rounding = 0 if unit == "page" else 1  # Goodreads may store the nearest page.
     if saved is None or abs(saved - value) > rounding:
         raise RuntimeError(f"{unclear} It now shows {after}, and showed {before} before.")
-    return f"Saved. {title}: {before} -> {after}"
+    return f"Saved. {title}: {before} -> {after}.{saved_note(confirmed)}"
 
 
 async def save_review(
@@ -435,10 +436,12 @@ async def save_review(
         f"{after['rating'] or 'nothing'}, "
         + ("with" if after["review"] else "without") + " a review."
         + (f" Finish date: {finished_on:%A, %d %B %Y}." if finished_on else "")
+        + saved_note(confirmed)
     )
 
 
 @mcp.tool(annotations=CHANGES_ACCOUNT)
+@add_preview_rules(ASKING_AT_START)
 async def finish_book(
     book_id: int,
     rating: float | None = None,
@@ -462,11 +465,6 @@ async def finish_book(
 
     Ratings go from 0.25 to 5 in quarter steps. Only pass a review the user wrote or
     approved, word for word. add_to_feed applies to the review only.
-
-    The first call usually saves nothing and returns a preview. Show it to the user,
-    and only once they agree, call again with the same values and confirmed=true.
-    Never set confirmed without the user's answer to that preview. If the result is
-    unclear, do not call again: tell the user to check Goodreads.
     """
     # Goodreads fills in its own date, which can be a day behind the user's. Asking
     # for today means it's corrected only if Goodreads' date is different.
@@ -477,6 +475,7 @@ async def finish_book(
 
 
 @mcp.tool(annotations=CHANGES_ACCOUNT)
+@add_preview_rules(ASKING_AT_START)
 async def rate_book(
     book_id: int,
     rating: float | None = None,
@@ -498,11 +497,6 @@ async def rate_book(
 
     Ratings go from 0.25 to 5 in quarter steps. Only pass a review the user wrote or
     approved, word for word. add_to_feed applies to the review only.
-
-    The first call usually saves nothing and returns a preview. Show it to the user,
-    and only once they agree, call again with the same values and confirmed=true.
-    Never set confirmed without the user's answer to that preview. If the result is
-    unclear, do not call again: tell the user to check Goodreads.
     """
     if rating is None and not (review or "").strip() and not finished_on:
         raise RuntimeError("Give a rating, a review or a finish date.")
@@ -512,6 +506,7 @@ async def rate_book(
 
 
 @mcp.tool(annotations=CHANGES_ACCOUNT)
+@add_preview_rules(ASKING_AT_START)
 async def set_reading_dates(
     book_id: int,
     finished_on: date,
@@ -533,12 +528,6 @@ async def set_reading_dates(
     Work dates out from today's date. If the user is vague, such as "early last
     month", use your best guess. Don't ask which date they mean, but always tell them
     the dates that were set.
-
-    The first call usually saves nothing and returns a preview, and always does when
-    other readings would be deleted. Show it to the user, and only once they agree,
-    call again with the same values and confirmed=true. Never set confirmed without
-    the user's answer to that preview. If the result is unclear, do not call again:
-    tell the user to check Goodreads.
     """
     check_date(finished_on, "finish")
     check_date(started_on, "start")
@@ -592,10 +581,11 @@ async def set_reading_dates(
             f"{title} was changed, but its readings are now: {'; '.join(now) or 'none'}. "
             "Do not try again. Ask the user to check the book on Goodreads."
         )
-    return f"Saved. {title} is now read once, {wanted}."
+    return f"Saved. {title} is now read once, {wanted}.{saved_note(confirmed)}"
 
 
 @mcp.tool(annotations=CHANGES_ACCOUNT)
+@add_preview_rules(ASKING_AT_START)
 async def set_shelf(
     book_id: int,
     query: str,
@@ -619,11 +609,6 @@ async def set_shelf(
     new reading, or clear them so this counts as their first read. Then call again
     with old_dates "keep" or "clear", and confirmed=true. The rating and review stay
     either way.
-
-    The first call usually saves nothing and returns a preview. Show it to the user,
-    and only once they agree, call again with the same values and confirmed=true.
-    Never set confirmed without the user's answer to that preview. If the result is
-    unclear, do not call again: tell the user to check Goodreads.
     """
     name = SHELF_NAMES[shelf]
 
@@ -680,7 +665,9 @@ async def set_shelf(
             "rating and review were kept." if old_dates == "clear" else
             ". Its old reading dates were kept, and a new reading was started."
         )
-    return done
+    else:
+        done += "."
+    return done + saved_note(confirmed)
 
 
 async def ask_about_reread(tab, book, book_id):

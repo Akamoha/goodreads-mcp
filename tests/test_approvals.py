@@ -5,7 +5,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from goodreads.approvals import Approvals  # noqa: E402
+from goodreads.approvals import (  # noqa: E402
+    ALWAYS_PREVIEWED, Approvals, add_preview_rules, asking_rules, preview_rules,
+    saved_note,
+)
 
 CHANGE = (123, "page", 50, "40/300 (13%)")
 
@@ -49,6 +52,40 @@ class ApprovalsTest(unittest.TestCase):
         self.assertTrue(self.approvals.is_approved(reread, "keep"))
         self.assertFalse(self.approvals.is_approved(reread, None))
         self.assertFalse(self.approvals.is_approved(reread, False))
+
+
+class WhatClaudeIsToldTest(unittest.TestCase):
+    def test_asking_on(self):
+        rules = asking_rules(True)
+        self.assertIn("turned ON", rules)
+        self.assertIn("every change shows them a preview first", rules)
+
+    def test_asking_off_still_lists_what_always_asks(self):
+        rules = asking_rules(False)
+        self.assertIn("turned OFF", rules)
+        self.assertIn("saved straight away", rules)
+        for change in ALWAYS_PREVIEWED:
+            self.assertIn(change, rules)
+
+    def test_both_say_how_to_tell_a_preview_from_a_save(self):
+        for ask in (True, False):
+            rules = preview_rules(ask)
+            self.assertIn("NOT SAVED YET", rules)
+            self.assertIn("starts with Saved", rules)
+            self.assertIn("Never set confirmed without the user's answer", rules)
+            self.assertNotIn("usually", rules)
+
+    def test_add_preview_rules_ends_a_tool_description(self):
+        @add_preview_rules(False)
+        def tool():
+            """Do a thing."""
+
+        self.assertTrue(tool.__doc__.startswith("Do a thing."))
+        self.assertIn("turned OFF", tool.__doc__)
+
+    def test_saved_note(self):
+        self.assertEqual(saved_note(True), "")
+        self.assertIn("without a preview", saved_note(False))
 
 
 if __name__ == "__main__":
