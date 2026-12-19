@@ -6,14 +6,14 @@ readers think of a book, and update your shelves, reading progress, ratings and
 reviews. You can say things like:
 
 - Which books am I currently reading, and how far along am I?
-- Which books on my Want to Read list are under 300 pages?
+- Which books on my want to read list are under 300 pages?
 - Am I on track for my reading goal, and what should I read next to reach it?
 - I read until page 270 of Dune today.
 - I finished The Antidote a couple of days ago. Rate it 3.5.
 - Which books did I give up on?
 - Which books have I read more than once?
-- I read Siddhartha from 1 to 20 March 2024, and only once.
-- Add Solenoid by Cărtărescu to my Want to Read list.
+- I read Siddhartha from 1 to 20 March 2024 mark it as read.
+- Add Solenoid by Cărtărescu to my want to read list.
 - How long is Dune Messiah, and did any of my friends like it?
 - What do readers dislike about Dune?
 
