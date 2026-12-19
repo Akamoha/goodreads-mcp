@@ -252,6 +252,7 @@ def read_book(records):
         "friends_ratings_without_review": friends_ratings,
         "friends_shelves": friends_shelves,
         "url": f"{HOME_URL}book/show/{book.get('legacyId')}",
+        "cover_image": book.get("imageUrl"),
     }
 
 

@@ -8,6 +8,7 @@ python server.py search <words>            try search_books, without MCP
 python server.py shelf <shelf>             try get_shelf, without MCP
 python server.py book <book_id>            try get_book, without MCP
 python server.py reviews <book_id> [count] try get_reviews, without MCP
+python server.py covers <book_id> ...      try get_covers, without MCP
 
 These try a tool without MCP, and do change Goodreads. Except for remove, they ask
 first unless you turned that off. remove asks only for rated or reviewed Read books:
@@ -30,14 +31,17 @@ import sys
 from datetime import date
 from typing import Literal
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import ToolAnnotations
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from goodreads.approvals import Approvals, add_preview_rules, asking_rules, saved_note
+from goodreads.covers import (
+    CoverAllowance, download_cover, remember_title, saved_cover, saved_title,
+)
 from goodreads.browser import (
-    MY_BOOKS_URL, browser_lock, browser_page, clear_old_readings, click_finished,
+    MY_BOOKS_URL, GoodreadsNotResponding, browser_lock, browser_page, clear_old_readings, click_finished,
     click_rating, fetch_home, fetch_reviews, find_current_book, load, load_book_page,
     open_book, open_home, open_progress_form, open_search, post_review_form,
     read_page_data, read_readings_until, read_review_page, recently_found,
@@ -164,17 +168,23 @@ async def get_book(book_id: int, refresh: bool = False) -> dict:
     and shelves for it. Use it for Goodreads-specific facts, such as the rating, page
     count or what the user's friends thought. For what a book is about, general
     knowledge is usually enough. To summarise what readers in general say, use
-    get_reviews. Get the book_id from get_shelf or search_books.
+    get_reviews. To show the user book covers, use get_covers. Get the book_id from
+    get_shelf or search_books.
 
     Results are saved for 7 days, and dropped when the user changes anything with
     these tools. Set refresh only if the user asks for the latest data or says they
     changed something on Goodreads since the time shown.
     """
+    entry = await book_details(book_id, refresh)
+    return {**entry["data"], "fetched": fetched_at(entry)}
+
+
+async def book_details(book_id, refresh=False):
+    """The saved details of a book, from its page, used by get_book and get_covers."""
     async def fetch(tab):
         return read_book(await read_page_data(tab, f"{HOME_URL}book/show/{book_id}"))
 
-    entry = await load_book_page(f"book:{book_id}", BOOK_SECONDS, fetch, refresh)
-    return {**entry["data"], "fetched": fetched_at(entry)}
+    return await load_book_page(f"book:{book_id}", BOOK_SECONDS, fetch, refresh)
 
 
 @mcp.tool(annotations=READ_ONLY, structured_output=False)
@@ -215,6 +225,53 @@ async def get_reviews(
         "fetched": fetched_at(entry),
         "reviews": data["reviews"][:wanted],
     }
+
+
+@mcp.tool(annotations=READ_ONLY, structured_output=False)
+async def get_covers(book_ids: list[int]) -> list:
+    """Get books' Goodreads covers as pictures, to show the user what they look like.
+
+    Use it when the user asks to see covers, or for a visual about books. Pass up to
+    10 book_ids, from get_shelf, search_books or get_book. Each cover comes back as a
+    picture, after a line naming the book and the file it is saved in on the user's
+    computer. If the pictures can't be shown in the chat, show or open those files
+    instead. Covers are kept, so asking again doesn't contact Goodreads.
+
+    One chat can show 30 covers in all. If the user asks for covers of more than 10
+    books, such as a whole shelf, don't fetch them in batches: ask which books they'd
+    like to see, or offer up to 10, such as the first on the shelf.
+    """
+    book_ids = list(dict.fromkeys(book_ids))
+    if not book_ids:
+        raise RuntimeError("Give at least one book_id.")
+    cover_allowance.check(len(book_ids))
+    results = []
+    for number, book_id in enumerate(book_ids):
+        path, title = saved_cover(book_id), saved_title(book_id)
+        if not path:
+            try:
+                book = (await book_details(book_id))["data"]
+            except GoodreadsNotResponding as error:
+                left = ", ".join(map(str, book_ids[number:]))
+                results.append(f"Stopped: {str(error).splitlines()[0]} No covers for {left}.")
+                break
+            except RuntimeError as error:
+                results.append(f"Book {book_id}: {str(error).splitlines()[0]}")
+                continue
+            title = book["title"]
+            remember_title(book_id, title)
+            try:
+                path = await asyncio.to_thread(download_cover, book_id, book["cover_image"])
+            except RuntimeError as error:
+                results.append(f"{title} (book {book_id}): {error}")
+                continue
+        results.append(f"{title or 'Book'} (book {book_id}), saved in {path}:")
+        results.append(Image(path=path))
+        cover_allowance.use()
+    return results
+
+
+cover_allowance = CoverAllowance()
 
 
 # Changes the user has been shown but hasn't approved yet.
@@ -799,6 +856,16 @@ async def test():
         sys.exit(f"FAILED: {error}")
 
 
+async def try_covers(book_ids):
+    try:
+        results = await get_covers(book_ids)
+    except RuntimeError as error:
+        sys.exit(f"FAILED: {error}")
+    for result in results:
+        print(f"  [picture, {result.path.stat().st_size // 1024} KB]"
+              if isinstance(result, Image) else result)
+
+
 async def try_reader(tool, **arguments):
     try:
         print(json.dumps(await tool(**arguments), indent=1, ensure_ascii=False))
@@ -884,6 +951,8 @@ if __name__ == "__main__":
             book_id=int(sys.argv[2]),
             count=int(sys.argv[3]) if sys.argv[3:] else REVIEWS_DEFAULT,
         ))
+    elif sys.argv[1:2] == ["covers"] and len(sys.argv) >= 3:
+        asyncio.run(try_covers([int(book_id) for book_id in sys.argv[2:]]))
     elif len(sys.argv) > 1 and sys.argv[1] != "test":
         sys.exit(__doc__)
     elif sys.argv[1:2] == ["test"]:

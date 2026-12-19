@@ -6,7 +6,7 @@
     {
       "name": "goodreads",
       "source": "./",
-      "description": "Lets Claude read and update your Goodreads shelves, reading progress, ratings and reviews, and see what friends and other readers think of a book"
+      "description": "Lets Claude read and update your Goodreads shelves, reading progress, ratings and reviews, see what friends and other readers think of a book, and show book covers"
     }
   ]
 }

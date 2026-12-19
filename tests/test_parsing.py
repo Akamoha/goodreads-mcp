@@ -38,6 +38,7 @@ def book_page_records():
             "legacyId": 123,
             "title": "Sand Planet",
             "titleComplete": "Sand Planet (Sand, #1)",
+            "imageUrl": "https://images.example.com/books/123.jpg",
             "primaryContributorEdge": {"node": {"__ref": "Contributor:9"}},
             'description({"stripped":true})': "A desert world.\n\n\n\nA &amp; B.",
             "bookSeries": [{"userPosition": "1", "series": {"__ref": "Series:5"}}],
@@ -91,6 +92,7 @@ class ReadBookTest(unittest.TestCase):
         self.assertEqual(book["description"], "A desert world.\n\nA & B.")
         self.assertEqual(book["pages"], 500)
         self.assertEqual(book["url"], "https://www.goodreads.com/book/show/123")
+        self.assertEqual(book["cover_image"], "https://images.example.com/books/123.jpg")
 
     def test_dates_before_and_after_1970(self):
         self.assertEqual(self.book["this_edition_published"], "2015-07-16")

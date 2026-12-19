@@ -2,8 +2,8 @@
 
 A small MCP server, packaged as a Claude Code plugin, that lets Claude read your
 Goodreads shelves and Reading Challenge, search for books, read what friends and other
-readers think of a book, and update your shelves, reading progress, ratings and
-reviews. You can say things like:
+readers think of a book, show book covers, and update your shelves, reading progress,
+ratings and reviews. You can say things like:
 
 - Which books am I currently reading, and how far along am I?
 - Which books on my want to read list are under 300 pages?
@@ -16,6 +16,7 @@ reviews. You can say things like:
 - Add Solenoid by Cărtărescu to my want to read list.
 - How long is Dune Messiah, and did any of my friends like it?
 - What do readers dislike about Dune?
+- Show me the covers of the three shortest books on my want to read list.
 
 | Tool | What it returns |
 |---|---|
@@ -27,6 +28,7 @@ reviews. You can say things like:
 | `search_books` | Up to 20 Goodreads search results, and which of your shelves each is on |
 | `get_book` | A book's details (series, genres, pages, dates, awards, ratings), your shelf and rating, and your friends' reviews, ratings and shelves |
 | `get_reviews` | Readers' reviews of a book, most popular first: 30 by default, up to 100, with spoilers marked |
+| `get_covers` | Up to 10 books' covers at a time, and 30 per chat, as pictures Claude can show you |
 | `set_reading_dates` | Makes a book on your Read shelf read once, with the dates you give |
 | `set_shelf` | Adds or moves a book to Want to Read, Currently Reading, Read or Did Not Finish. Moving a Read book to Currently Reading asks whether to keep its old dates |
 | `remove_from_shelves` | Removes a book completely, unless it's on Read with a rating or review |
@@ -40,6 +42,7 @@ It uses Playwright and Chrome to read the pages and fill in the forms.
 | `goodreads/browser.py` | Driving Chrome: opening pages, reading them, clicking buttons |
 | `goodreads/parsing.py` | Turning page data into results, plus the scripts that read pages |
 | `goodreads/storage.py` | Saved data, settings and file locations |
+| `goodreads/covers.py` | Downloading and keeping book covers |
 | `goodreads/approvals.py` | Previews of changes waiting for your answer |
 | `tests/` | Offline tests, with made-up data |
 
@@ -63,6 +66,10 @@ shelf with a rating or review, because those can't be recovered. Claude Code the
 asks you to approve it, whatever your permission settings. Other MCP clients may not.
 Any other book is removed straight away, along with its notes and dates.
 
+Claude is told at the start of each chat whether this is on and which changes always
+ask, so it knows whether a change will be saved straight away. After changing the
+setting, start a new chat for Claude to know.
+
 Claude Code's permission prompts for the other tools are separate from this setting.
 
 To try these tools without MCP, use the commands below. The book ID is the number in
@@ -76,6 +83,7 @@ python server.py shelf <shelf>
 python server.py search <words>
 python server.py book <book_id>
 python server.py reviews <book_id> [count]
+python server.py covers <book_id> [<book_id> ...]
 python server.py dates <book_id> <finished YYYY-MM-DD> [started YYYY-MM-DD]
 python server.py shelve <book_id> to-read|currently-reading|read|did-not-finish <words> [--old-dates=keep|clear]
 python server.py remove <book_id> <words>
@@ -124,8 +132,9 @@ Or add this to `~/.claude/settings.json`, then start a new session:
 ## Tests
 
 The tests check the parts that don't need a browser: reading page data, dates,
-ratings, saved data, approvals, and what happens when Goodreads doesn't respond. They
-never open Chrome or contact Goodreads.
+ratings, saved data, approvals, cover addresses and limits, what Claude is told about
+asking, and what happens when Goodreads doesn't respond. They never open Chrome,
+contact Goodreads or download anything.
 
 ```
 python -m unittest discover tests
@@ -140,7 +149,8 @@ python -m unittest discover tests
   the tool says so and suggests trying again in a few minutes.
 - Data is saved for 4 hours, to avoid loading Goodreads more than needed. Book
   details are saved for 7 days, but dropped whenever a tool changes your account.
-  Ask for the latest data to fetch it sooner.
+  Ask for the latest data to fetch it sooner. Covers are downloaded once and kept
+  in `~/.goodreads-mcp/covers`; delete that folder to download them again.
 - Your sign-in cookies, shelf address and saved data are in `~/.goodreads-mcp`,
   outside this repo. If a page can't be read, a copy is saved there too. Keep that
   folder private.

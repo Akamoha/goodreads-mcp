@@ -15,12 +15,16 @@ SHELF_URL_FILE = PROFILE_DIR / "shelf_url.txt"
 
 # Fetched data, by shelf name, plus HOME for what comes from the homepage.
 CACHE_FILE = PROFILE_DIR / "cache.json"
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 HOME = "home"
 
 # Book pages and their reviews, kept apart from cache.json because there can be many.
 BOOKS_CACHE_FILE = PROFILE_DIR / "books.json"
 BOOK_SECONDS = 7 * 24 * 60 * 60
+
+# Downloaded book covers, kept even when the rest is forgotten, since covers rarely
+# change. Delete the folder to download them again.
+COVERS_DIR = PROFILE_DIR / "covers"
 
 # Only the user changes these, with the ask and window commands. No tool does.
 SETTINGS_FILE = PROFILE_DIR / "settings.json"
