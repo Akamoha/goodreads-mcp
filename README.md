@@ -34,6 +34,15 @@ reviews. You can say things like:
 
 It uses Playwright and Chrome to read the pages and fill in the forms.
 
+| File | What's in it |
+|---|---|
+| `server.py` | The tools Claude sees, and the commands below |
+| `goodreads/browser.py` | Driving Chrome: opening pages, reading them, clicking buttons |
+| `goodreads/parsing.py` | Turning page data into results, plus the scripts that read pages |
+| `goodreads/storage.py` | Saved data, settings and file locations |
+| `goodreads/approvals.py` | Previews of changes waiting for your answer |
+| `tests/` | Offline tests, with made-up data |
+
 ## Changes to your account
 
 By default, Claude is told to show you each change and wait for your answer before
@@ -112,11 +121,23 @@ Or add this to `~/.claude/settings.json`, then start a new session:
 }
 ```
 
+## Tests
+
+The tests check the parts that don't need a browser: reading page data, dates,
+ratings, saved data, approvals, and what happens when Goodreads doesn't respond. They
+never open Chrome or contact Goodreads.
+
+```
+python -m unittest discover tests
+```
+
 ## Good to know
 
 - Chrome opens off-screen while a tool is working, so you may see it in the taskbar.
   It isn't headless, because Goodreads returns an empty page to headless Chrome. To
   watch it work, run `python server.py window on`.
+- If Goodreads doesn't respond, a page is tried once more. If it still doesn't load,
+  the tool says so and suggests trying again in a few minutes.
 - Data is saved for 4 hours, to avoid loading Goodreads more than needed. Book
   details are saved for 7 days, but dropped whenever a tool changes your account.
   Ask for the latest data to fetch it sooner.

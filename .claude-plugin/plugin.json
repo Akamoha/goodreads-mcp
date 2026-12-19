@@ -1,7 +1,7 @@
 {
   "name": "goodreads",
   "version": "0.1.0",
-  "description": "Lets Claude see which books you are currently reading on Goodreads",
+  "description": "Lets Claude read and update your Goodreads shelves, reading progress, ratings and reviews, and see what friends and other readers think of a book",
   "mcpServers": {
     "goodreads": {
       "command": "python",
