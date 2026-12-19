@@ -1,5 +1,7 @@
 # goodreads-mcp
 
+[![Tests](https://github.com/Akamoha/goodreads-mcp/actions/workflows/tests.yml/badge.svg)](https://github.com/Akamoha/goodreads-mcp/actions/workflows/tests.yml)
+
 A small MCP server, packaged as a Claude Code plugin, that lets Claude read your
 Goodreads shelves and Reading Challenge, search for books, read what friends and other
 readers think of a book, show book covers, and update your shelves, reading progress,
@@ -139,6 +141,9 @@ contact Goodreads or download anything.
 ```
 python -m unittest discover tests
 ```
+
+GitHub runs them on every push, on Windows and Linux with Python 3.10 and 3.12. The
+badge at the top shows whether the latest run passed.
 
 ## Good to know
 

@@ -1,0 +1,32 @@
+# Runs the offline tests on every push. They never open Chrome, contact Goodreads or
+# download anything, so they need only the Python packages, not a browser or a sign-in.
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:  # Adds a "Run workflow" button on the Actions tab.
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    # 3.10 is the oldest Python the README promises. Windows is what it's used on.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python: ["3.10", "3.12"]
+    runs-on: ${{ matrix.os }}
+    name: Python ${{ matrix.python }} on ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install the requirements
+        run: python -m pip install -r requirements.txt
+      - name: Run the tests
+        run: python -m unittest discover tests
