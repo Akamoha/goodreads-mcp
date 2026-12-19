@@ -69,7 +69,7 @@ class WhatClaudeIsToldTest(unittest.TestCase):
 
     def test_both_say_how_to_tell_a_preview_from_a_save(self):
         for ask in (True, False):
-            rules = preview_rules(ask)
+            rules = " ".join(preview_rules(ask).split())  # Ignore line breaks.
             self.assertIn("NOT SAVED YET", rules)
             self.assertIn("starts with Saved", rules)
             self.assertIn("Never set confirmed without the user's answer", rules)
