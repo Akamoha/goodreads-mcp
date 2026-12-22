@@ -32,9 +32,8 @@ ratings and reviews. You can say things like:
 | `get_reviews` | Readers' reviews of a book, most popular first: 30 by default, up to 100, with spoilers marked |
 | `get_covers` | Up to 10 books' covers at a time, and 30 per chat, as pictures Claude can show you |
 | `set_reading_dates` | Makes a book on your Read shelf read once, with the dates you give |
-| `set_shelf` | Adds or moves a book to Want to Read, Currently Reading, Read or Did Not Finish. Moving a Read book to Currently Reading asks whether to keep its old dates |
-| `remove_from_shelves` | Removes a book completely, unless it's on Read with a rating or review |
-| `remove_rated_book` | Removes a book on Read along with its rating and review, after you approve it |
+| `set_shelf` | Adds or moves a book to Want to Read, Currently Reading, Read or Did Not Finish. Moving a Read book to Currently Reading keeps its old dates, unless you want them cleared |
+| `remove_from_shelves` | Removes a book completely, along with its rating, review and dates |
 
 It uses Playwright and Chrome to read the pages and fill in the forms.
 
@@ -46,38 +45,22 @@ It uses Playwright and Chrome to read the pages and fill in the forms.
 | `goodreads/storage.py` | Saved data, settings and file locations |
 | `goodreads/locking.py` | Making chats and commands take turns with Chrome |
 | `goodreads/covers.py` | Downloading and keeping book covers |
-| `goodreads/approvals.py` | Previews of changes waiting for your answer |
 | `tests/` | Offline tests, with made-up data |
 
 ## Changes to your account
 
-By default, Claude is told to show you each change and wait for your answer before
-saving it. To stop being asked, or to turn it back on:
+Changes are saved as soon as Claude makes them. The server doesn't show a preview or
+ask first. Your Claude app may still ask you to approve a tool, depending on its own
+permission settings.
 
-```
-python server.py ask off
-python server.py ask on
-```
+- Removing a book also permanently deletes your rating, review and reading dates for it.
+  If it was on your Read shelf, Claude is given the deleted rating and review.
+- Replacing a review gives Claude the old one.
+- Moving a Read book to Currently Reading keeps its old dates and starts a new reading.
+  Ask for them to be cleared if you want it to count as a first read. Your rating and
+  review stay either way.
 
-Going back to an earlier page, replacing an existing review or moving a book off your
-Read shelf always asks. So does deleting a reading's dates. Moving a Read book to
-Currently Reading asks whether to keep its old dates and start a new reading, or
-clear them so it counts as a first read. Your rating and review stay either way.
-
-Removing a book doesn't follow this setting. It asks only if the book is on your Read
-shelf with a rating or review, because those can't be recovered. Claude Code then also
-asks you to approve it, whatever your permission settings. Other MCP clients may not.
-Any other book is removed straight away, along with its notes and dates.
-
-Claude is told at the start of each chat whether this is on and which changes always
-ask, so it knows whether a change will be saved straight away. After changing the
-setting, start a new chat for Claude to know.
-
-A preview can be approved for 30 minutes. After that, you're shown it again.
-
-Claude Code's permission prompts for the other tools are separate from this setting.
-
-To try these tools without MCP, use the commands below. The book ID is the number in
+To use these tools without MCP, use the commands below. They don't ask first either. The book ID is the number in
 the book's Goodreads address.
 
 ```
@@ -155,15 +138,14 @@ claude mcp add --transport http goodreads-http http://127.0.0.1:8765/mcp
   Don't connect it to a public address.
 - One server handles every chat, so the limit on covers is 30 in any 4 hours, across all
   of them.
-- After changing the `ask` setting, restart it so Claude is told.
 
 The plugin doesn't use this. It still starts its own server for each chat.
 
 ## Tests
 
 The tests check the parts that don't need a browser: reading page data, dates,
-ratings, saved data, approvals, cover addresses and limits, what Claude is told about
-asking, taking turns with Chrome, and what happens when Goodreads doesn't respond.
+ratings, saved data, cover addresses and limits, changes being saved without asking,
+taking turns with Chrome, and what happens when Goodreads doesn't respond.
 They never open Chrome, contact Goodreads or download anything.
 
 ```

@@ -26,7 +26,7 @@ BOOK_SECONDS = 7 * 24 * 60 * 60
 # change. Delete the folder to download them again.
 COVERS_DIR = PROFILE_DIR / "covers"
 
-# Only the user changes these, with the ask and window commands. No tool does.
+# Only the user changes these, with the window command. No tool does.
 SETTINGS_FILE = PROFILE_DIR / "settings.json"
 
 # Locked while Chrome is in use, so other copies of the server wait their turn.
@@ -46,10 +46,6 @@ def read_json(file):
 def change_setting(name, value):
     settings = {**read_json(SETTINGS_FILE), name: value}
     SETTINGS_FILE.write_text(json.dumps(settings), encoding="utf-8")
-
-
-def ask_before_changes():
-    return read_json(SETTINGS_FILE).get("ask_before_changes") is not False
 
 
 def save_to_cache(key, data):

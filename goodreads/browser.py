@@ -219,12 +219,6 @@ async def load(*keys, refresh=False):
         return [cache[key] for key in keys]
 
 
-# Books from recent searches, so a change can be previewed without opening Chrome.
-# The page is always checked again before anything is clicked.
-found_books = {}
-FOUND_SECONDS = 15 * 60
-
-
 async def open_search(tab, query):
     """Search Goodreads and return the results, in the order they are on the page."""
     await go_to(tab, f"{HOME_URL}search?{urlencode({'q': query})}")
@@ -237,10 +231,7 @@ async def open_search(tab, query):
             f"Try other words. The page was saved to {DEBUG_HTML}."
         ) from None
     await tab.wait_for_timeout(4_000)  # The user's own shelves load afterwards.
-    books = await tab.evaluate(SEARCH_JS)
-    for book in books:
-        found_books[book["book_id"]] = {**book, "found_at": time.time()}
-    return books
+    return await tab.evaluate(SEARCH_JS)
 
 
 async def load_book_page(key, max_age, fetch, refresh, enough=lambda data: True):
@@ -598,12 +589,11 @@ async def save_shelf(tab, area, book, book_id, choice):
     )
     button = await ready_to_click(tab, area, choice)
     forget(HOME, "currently-reading", "to-read", "read", "did-not-finish")
-    found_books.pop(str(book_id), None)
     shelf = ""
     try:
         await button.click(timeout=5_000)
         if choice is None:
-            # Goodreads asks "are you sure?". The user has already agreed.
+            # Goodreads asks "are you sure?".
             sure = (
                 tab.locator("[role=dialog] button:visible")
                 .filter(has_text=re.compile(r"^\s*(yes|remove|confirm|delete)\b", re.I))
@@ -623,13 +613,6 @@ async def save_shelf(tab, area, book, book_id, choice):
         f"{unclear} The page still shows {shelf or 'no shelf'}, and was saved to "
         f"{DEBUG_HTML}."
     )
-
-
-def recently_found(book_id):
-    book = found_books.get(str(book_id))
-    if book and book["found_at"] > time.time() - FOUND_SECONDS:
-        return book
-    return None
 
 
 async def clear_old_readings(tab, book_id):

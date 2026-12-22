@@ -34,12 +34,12 @@ class StorageTest(unittest.TestCase):
         broken.write_text("{not json", encoding="utf-8")
         self.assertEqual(storage.read_json(broken), {})
 
-    def test_asking_is_on_until_turned_off(self):
-        self.assertTrue(storage.ask_before_changes())
-        storage.change_setting("ask_before_changes", False)
-        self.assertFalse(storage.ask_before_changes())
+    def test_changing_a_setting_keeps_the_others(self):
+        storage.change_setting("another", 1)
         storage.change_setting("show_window", True)
-        self.assertFalse(storage.ask_before_changes())  # Other settings are kept.
+        self.assertEqual(
+            storage.read_json(storage.SETTINGS_FILE), {"another": 1, "show_window": True}
+        )
 
     def test_save_and_forget(self):
         storage.save_to_cache("read", ["a book"])

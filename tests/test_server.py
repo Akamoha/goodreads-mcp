@@ -3,15 +3,14 @@ Chrome or contact Goodreads.
 """
 import inspect
 import sys
-import time
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import server  # noqa: E402
-from goodreads.approvals import PREVIEW_SECONDS  # noqa: E402
 from goodreads.covers import SERVE_COVER_SECONDS, CoverAllowance  # noqa: E402
 from goodreads.locking import BrowserBusy  # noqa: E402
 
@@ -27,41 +26,87 @@ def tools():
 
 
 class ToolDescriptionsTest(unittest.TestCase):
-    def test_every_tool_that_previews_explains_when_it_saves(self):
-        previewing = {
-            name: tool for name, tool in tools().items()
-            if "confirmed" in inspect.signature(tool).parameters
-        }
-        self.assertEqual(
-            set(previewing),
-            {"update_progress", "finish_book", "rate_book", "set_reading_dates",
-             "set_shelf"},
-        )
-        for name, tool in previewing.items():
+    def test_no_tool_asks_for_confirmation(self):
+        self.assertIn("set_shelf", tools())
+        self.assertNotIn("remove_rated_book", tools())
+        for name, tool in tools().items():
             with self.subTest(tool=name):
-                self.assertIn("NOT SAVED YET", tool.__doc__)
-                self.assertIn("starts with Saved", tool.__doc__)
-                self.assertNotIn("usually saves nothing", tool.__doc__)
+                self.assertNotIn("confirmed", inspect.signature(tool).parameters)
+                self.assertNotIn("NOT SAVED YET", tool.__doc__)
 
-    def test_the_instructions_give_the_asking_setting(self):
-        instructions = server.mcp.instructions
-        self.assertIn("asking before changes turned", instructions)
-        self.assertIn("NOT SAVED YET", instructions)
+    def test_the_instructions_say_changes_are_saved_straight_away(self):
+        self.assertIn("saved straight away", server.mcp.instructions)
 
 
-class RemovalShownTest(unittest.TestCase):
-    def shown(self, seconds_ago):
-        entry = {123: ("rating: 4, review: none", time.time() - seconds_ago)}
-        with mock.patch.dict(server.removals_to_approve, entry, clear=True):
-            return server.removal_shown(123)
+@asynccontextmanager
+async def nothing():
+    yield None
 
-    def test_a_removal_can_be_approved_until_it_is_old(self):
-        self.assertEqual(self.shown(60), "rating: 4, review: none")
-        self.assertIsNone(self.shown(PREVIEW_SECONDS + 1))
 
-    def test_a_removal_that_was_never_shown(self):
-        with mock.patch.dict(server.removals_to_approve, clear=True):
-            self.assertIsNone(server.removal_shown(123))
+class ChangesTest(unittest.IsolatedAsyncioTestCase):
+    """Changes are made on the first call. Fakes stand in for Chrome and Goodreads."""
+
+    def setUp(self):
+        self.book = {"title": "Dune", "author": "Frank Herbert", "my_shelf": "Read"}
+        self.page = {
+            "title": "Dune", "shelf": "Read", "rating": 4.5, "review": "Loved it.",
+            "sessions": [],
+        }
+        self.save_shelf = mock.AsyncMock()
+        self.clear_old_readings = mock.AsyncMock()
+        self.post_review_form = mock.AsyncMock()
+        for name, value in [
+            ("browser_lock", nothing()),
+            ("browser_page", nothing),
+            ("open_book", mock.AsyncMock(side_effect=lambda *_: (self.book, None))),
+            ("read_review_page", mock.AsyncMock(side_effect=lambda *_: dict(self.page))),
+            ("save_shelf", self.save_shelf),
+            ("clear_old_readings", self.clear_old_readings),
+            ("post_review_form", self.post_review_form),
+            ("forget", mock.Mock()),
+        ]:
+            patcher = mock.patch.object(server, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    async def test_removing_a_rated_book_says_what_was_deleted(self):
+        result = await server.remove_from_shelves(1, "dune")
+        self.save_shelf.assert_awaited_once()
+        self.assertTrue(result.startswith("Removed."))
+        self.assertIn("4.5", result)
+        self.assertIn("Loved it.", result)
+
+    async def test_removing_a_book_on_no_shelf_changes_nothing(self):
+        self.book["my_shelf"] = ""
+        self.assertIn("Nothing was changed", await server.remove_from_shelves(1, "dune"))
+        self.save_shelf.assert_not_awaited()
+
+    async def test_moving_a_book_off_read(self):
+        result = await server.set_shelf(1, "dune", "to-read")
+        self.save_shelf.assert_awaited_once()
+        self.assertTrue(result.startswith("Saved."))
+
+    async def test_moving_a_book_to_its_own_shelf_changes_nothing(self):
+        self.assertIn("Nothing was changed", await server.set_shelf(1, "dune", "read"))
+        self.save_shelf.assert_not_awaited()
+
+    async def test_a_reread_keeps_the_old_dates_unless_told_to_clear_them(self):
+        self.assertIn("were kept", await server.set_shelf(1, "dune", "currently-reading"))
+        self.clear_old_readings.assert_not_awaited()
+
+    async def test_a_reread_can_clear_the_old_dates(self):
+        result = await server.set_shelf(1, "dune", "currently-reading", old_dates="clear")
+        self.clear_old_readings.assert_awaited_once()
+        self.assertIn("were cleared", result)
+
+    async def test_replacing_a_review_gives_back_the_old_one(self):
+        async def post(tab, review, *_):
+            self.page["review"] = review
+
+        self.post_review_form.side_effect = post
+        result = await server.rate_book(1, review="Even better.")
+        self.assertTrue(result.startswith("Saved."))
+        self.assertIn("Loved it.", result)
 
 
 class CoversWhenBusyTest(unittest.IsolatedAsyncioTestCase):

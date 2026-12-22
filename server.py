@@ -2,7 +2,6 @@
 
 python server.py login     sign in to Goodreads once, in a visible browser
 python server.py test      fetch everything fresh and print a summary, without MCP
-python server.py ask on|off                ask before changing Goodreads (default on)
 python server.py window on|off             show Chrome while it works (default off)
 python server.py search <words>            try search_books, without MCP
 python server.py shelf <shelf>             try get_shelf, without MCP
@@ -10,8 +9,7 @@ python server.py book <book_id>            try get_book, without MCP
 python server.py reviews <book_id> [count] try get_reviews, without MCP
 python server.py covers <book_id> ...      try get_covers, without MCP
 
-These try a tool without MCP, and do change Goodreads. Except for remove, they ask
-first unless you turned that off. remove asks only for rated or reviewed Read books:
+These try a tool without MCP, and change Goodreads straight away, without asking:
 python server.py update <book_id> <page>
 python server.py rate <book_id> <rating> [review]
 python server.py finish <book_id> [rating] [review]
@@ -29,7 +27,6 @@ import asyncio
 import json
 import re
 import sys
-import time
 from datetime import date
 from typing import Literal
 
@@ -38,9 +35,6 @@ from mcp.types import ToolAnnotations
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
-from goodreads.approvals import (
-    Approvals, add_preview_rules, asking_rules, is_recent, saved_note,
-)
 from goodreads.covers import (
     SERVE_COVER_SECONDS, CoverAllowance, download_cover, remember_title, saved_cover,
     saved_title,
@@ -49,7 +43,7 @@ from goodreads.browser import (
     MY_BOOKS_URL, GoodreadsNotResponding, browser_lock, browser_page, clear_old_readings, click_finished,
     click_rating, fetch_home, fetch_reviews, find_current_book, load, load_book_page,
     open_book, open_home, open_progress_form, open_search, post_review_form,
-    read_page_data, read_readings_until, read_review_page, recently_found,
+    read_page_data, read_readings_until, read_review_page,
     rewrite_readings, save_shelf,
 )
 from goodreads.locking import BrowserBusy
@@ -60,7 +54,7 @@ from goodreads.parsing import (
 )
 from goodreads.storage import (
     BOOK_SECONDS, BOOKS_CACHE_FILE, CACHE_FILE, CACHE_SECONDS, HOME, SHELF_URL_FILE,
-    ask_before_changes, change_setting, fetched_at, forget, save_to_cache,
+    change_setting, fetched_at, forget, save_to_cache,
 )
 
 Shelf = Literal["currently-reading", "to-read", "read", "did-not-finish"]
@@ -68,11 +62,6 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
 CHANGES_ACCOUNT = ToolAnnotations(
     readOnlyHint=False, destructiveHint=True, openWorldHint=True
 )
-
-# Each chat starts its own server, so this is the setting when the chat began, or when
-# the serve command did. The tools still check the setting itself each time they make a
-# change.
-ASKING_AT_START = ask_before_changes()
 
 mcp = FastMCP(
     "goodreads",
@@ -82,7 +71,9 @@ mcp = FastMCP(
         "updates their shelves, reading progress, finished books, ratings and "
         "reviews. For general questions about a book, such as what it is about, "
         "answer from general knowledge or the web first, then offer what Goodreads "
-        "readers or the user's friends think. " + asking_rules(ASKING_AT_START)
+        "readers or the user's friends think. Changes and removals are saved straight "
+        "away, with no preview. Tell the user what was changed. If a result is "
+        "unclear, do not call again: tell the user to check Goodreads."
     ),
 )
 
@@ -282,17 +273,11 @@ async def get_covers(book_ids: list[int]) -> list:
 cover_allowance = CoverAllowance()
 
 
-# Changes the user has been shown but hasn't approved yet.
-approvals = Approvals()
-
-
 @mcp.tool(annotations=CHANGES_ACCOUNT)
-@add_preview_rules(ASKING_AT_START)
 async def update_progress(
     book_id: int,
     page: int | None = None,
     percent: int | None = None,
-    confirmed: bool = False,
 ) -> str:
     """Update how far the user has read in a book they are currently reading.
 
@@ -320,7 +305,6 @@ async def update_progress(
         numbers = progress_numbers(before, await form.inner_text())
         total = numbers["total"]
         current = numbers[unit]
-        backwards = current is not None and value < current
 
         if unit == "page" and total and value > total:
             raise RuntimeError(
@@ -330,17 +314,6 @@ async def update_progress(
             )
         if current is not None and value == current:
             return f"{title} is already at {before}. Nothing was changed."
-
-        change = (book_id, unit, value, before)
-        if approvals.needs_preview(change, confirmed, ask_before_changes() or backwards):
-            return (
-                f"NOT SAVED YET. {title}: {before} -> {unit} {value}"
-                + (f" of {total}" if unit == "page" and total else "")
-                + (". This goes BACKWARDS, so point that out" if backwards else "")
-                + ". Ask the user to confirm. If they'd rather not be asked each time, "
-                "they can run 'python server.py ask off' themselves."
-            )
-        approvals.done(change)
 
         try:
             symbol = re.compile(r"^\s*[#]\s*$" if unit == "page" else r"^\s*%\s*$")
@@ -379,11 +352,11 @@ async def update_progress(
     rounding = 0 if unit == "page" else 1  # Goodreads may store the nearest page.
     if saved is None or abs(saved - value) > rounding:
         raise RuntimeError(f"{unclear} It now shows {after}, and showed {before} before.")
-    return f"Saved. {title}: {before} -> {after}.{saved_note(confirmed)}"
+    return f"Saved. {title}: {before} -> {after}."
 
 
 async def save_review(
-    book_id, rating, review, finished_on, add_to_feed, confirmed, finish
+    book_id, rating, review, finished_on, add_to_feed, finish
 ):
     review = (review or "").strip()
     check_date(finished_on, "finish")
@@ -407,7 +380,6 @@ async def save_review(
 
         new_rating = rating is not None and rating != before["rating"]
         new_review = bool(review) and not same_text(review, before["review"])
-        replaces = new_review and bool(before["review"])
         new_date = False
         if finished_on:
             sessions = before["sessions"]
@@ -419,30 +391,8 @@ async def save_review(
                     "Nothing was changed."
                 )
             new_date = finish or dates["finished"] != finished_on
-        steps = []
-        if finish:
-            steps.append("mark as finished and move to Read")
-        if new_date:
-            steps.append(f"finish date {finished_on:%A, %d %B %Y}")
-        if new_rating:
-            steps.append(f"rating {before['rating'] or 'none'} -> {rating}")
-        if new_review:
-            feed = "added to" if add_to_feed else "kept out of"
-            steps.append(f"post this review, {feed} the update feed:\n{review}\n")
-        if replaces:
-            steps.append(f"this REPLACES the existing review:\n{before['review']}\n")
-        if not steps:
+        if not (finish or new_date or new_rating or new_review):
             return f"{title} already shows all of that. Nothing was changed."
-
-        change = (book_id, *steps)
-        if approvals.needs_preview(change, confirmed, ask_before_changes() or replaces):
-            return (
-                f"NOT SAVED YET. {title}: " + "; ".join(steps) + ". Show the user all of "
-                "this, including the full text of any review, and ask them to confirm. "
-                "If they'd rather not be asked each time, they can run "
-                "'python server.py ask off' themselves."
-            )
-        approvals.done(change)
 
         forget(HOME, "currently-reading", "read")
         doing = "nothing yet"
@@ -501,19 +451,18 @@ async def save_review(
         f"{after['rating'] or 'nothing'}, "
         + ("with" if after["review"] else "without") + " a review."
         + (f" Finish date: {finished_on:%A, %d %B %Y}." if finished_on else "")
-        + saved_note(confirmed)
+        + (f" This replaced the old review, which was:\n{before['review']}"
+           if new_review and before["review"] else "")
     )
 
 
 @mcp.tool(annotations=CHANGES_ACCOUNT)
-@add_preview_rules(ASKING_AT_START)
 async def finish_book(
     book_id: int,
     rating: float | None = None,
     review: str | None = None,
     finished_on: date | None = None,
     add_to_feed: bool = True,
-    confirmed: bool = False,
 ) -> str:
     """Mark a book the user is currently reading as finished.
 
@@ -535,19 +484,17 @@ async def finish_book(
     # for today means it's corrected only if Goodreads' date is different.
     finished_on = finished_on or date.today()
     return await save_review(
-        book_id, rating, review, finished_on, add_to_feed, confirmed, finish=True
+        book_id, rating, review, finished_on, add_to_feed, finish=True
     )
 
 
 @mcp.tool(annotations=CHANGES_ACCOUNT)
-@add_preview_rules(ASKING_AT_START)
 async def rate_book(
     book_id: int,
     rating: float | None = None,
     review: str | None = None,
     finished_on: date | None = None,
     add_to_feed: bool = True,
-    confirmed: bool = False,
 ) -> str:
     """Rate, review or set the finish date of a book already on the user's Read shelf.
 
@@ -566,17 +513,15 @@ async def rate_book(
     if rating is None and not (review or "").strip() and not finished_on:
         raise RuntimeError("Give a rating, a review or a finish date.")
     return await save_review(
-        book_id, rating, review, finished_on, add_to_feed, confirmed, finish=False
+        book_id, rating, review, finished_on, add_to_feed, finish=False
     )
 
 
 @mcp.tool(annotations=CHANGES_ACCOUNT)
-@add_preview_rules(ASKING_AT_START)
 async def set_reading_dates(
     book_id: int,
     finished_on: date,
     started_on: date | None = None,
-    confirmed: bool = False,
 ) -> str:
     """Make a finished book read exactly once, with these dates (YYYY-MM-DD).
 
@@ -612,21 +557,7 @@ async def set_reading_dates(
         if readings == [wanted]:
             return f"{title} is already read once, {wanted}. Nothing was changed."
         keep = readings.index(wanted) if wanted in readings else 0
-        deleting = readings[:keep] + readings[keep + 1:]
-        change = (book_id, "dates", started_on, finished_on, tuple(readings))
-        ask = ask_before_changes() or bool(deleting)
-        if approvals.needs_preview(change, confirmed, ask):
-            return (
-                f"NOT SAVED YET. {title}: reading "
-                f"{readings[keep] if readings else 'with no dates'} -> {wanted}"
-                + (". It would also DELETE these other readings: " + "; ".join(deleting)
-                   if deleting else "")
-                + ". The rating and review stay. A reading counts toward the Reading "
-                "Challenge of the year it was finished. Show the user all of this and "
-                "ask them to confirm."
-            )
-        approvals.done(change)
-
+        deleted = readings[:keep] + readings[keep + 1:]
         forget(HOME, "read")
         try:
             await rewrite_readings(tab, keep, (started_on, finished_on))
@@ -646,17 +577,17 @@ async def set_reading_dates(
             f"{title} was changed, but its readings are now: {'; '.join(now) or 'none'}. "
             "Do not try again. Ask the user to check the book on Goodreads."
         )
-    return f"Saved. {title} is now read once, {wanted}.{saved_note(confirmed)}"
+    return f"Saved. {title} is now read once, {wanted}." + (
+        " These other readings were deleted: " + "; ".join(deleted) + "." if deleted else ""
+    )
 
 
 @mcp.tool(annotations=CHANGES_ACCOUNT)
-@add_preview_rules(ASKING_AT_START)
 async def set_shelf(
     book_id: int,
     query: str,
     shelf: Literal["to-read", "currently-reading", "read", "did-not-finish"],
-    old_dates: Literal["keep", "clear"] | None = None,
-    confirmed: bool = False,
+    old_dates: Literal["keep", "clear"] = "keep",
 ) -> str:
     """Add a book to one of the user's Goodreads shelves, or move it to another.
 
@@ -669,50 +600,19 @@ async def set_shelf(
     get_shelf, use its title and author as the query; there is no need to search first.
     If more than one book could match, ask the user which one they mean.
 
-    Moving a book from Read to Currently Reading means a reread. The first call then
-    shows its old reading dates. Always ask the user whether to keep them and start a
-    new reading, or clear them so this counts as their first read. Then call again
-    with old_dates "keep" or "clear", and confirmed=true. The rating and review stay
-    either way.
+    Moving a book from Read to Currently Reading means a reread. Its old reading dates
+    are kept and a new reading is started. Set old_dates to "clear" only if the user
+    wants those dates deleted, so this counts as their first read. The rating and
+    review stay either way.
     """
     name = SHELF_NAMES[shelf]
 
-    def is_reread(book):
-        return book["my_shelf"].lower() == "read" and name == "Currently Reading"
-
-    def preview(book):
-        """Return what to tell the user first, or None to go ahead."""
-        before = book["my_shelf"]
-        if before.lower() == name.lower():
-            return f"{describe(book)} is already on {before}. Nothing was changed."
-        change = (book_id, "shelf", name, before)
-        leaves_read = before.lower() == "read"
-        if not approvals.needs_preview(
-            change, confirmed, ask_before_changes() or leaves_read
-        ):
-            return None
-        return (
-            f"NOT SAVED YET. {describe(book)}: {before or 'not on a shelf'} -> {name}. "
-            + ("The user has already READ this book, so point that out. "
-               if leaves_read else "")
-            + "Ask the user to confirm. If they'd rather not be asked each time, "
-            "they can run 'python server.py ask off' themselves."
-        )
-
-    book = recently_found(book_id)
-    if book and not is_reread(book) and (message := preview(book)):
-        return message
     async with browser_lock, browser_page() as tab:
         book, area = await open_book(tab, book_id, query)
-        reread = is_reread(book)
-        if reread:
-            change = (book_id, "reread", old_dates)
-            if not approvals.is_approved(change, confirmed and old_dates):
-                return await ask_about_reread(tab, book, book_id)
-            approvals.done(change)
-        elif message := preview(book):
-            return message
-        approvals.done((book_id, "shelf", name, book["my_shelf"]))
+        before = book["my_shelf"].lower()
+        if before == name.lower():
+            return f"{describe(book)} is already on {name}. Nothing was changed."
+        reread = before == "read" and name == "Currently Reading"
         await save_shelf(tab, area, book, book_id, name)
         if reread and old_dates == "clear":
             try:
@@ -732,34 +632,7 @@ async def set_shelf(
         )
     else:
         done += "."
-    return done + saved_note(confirmed)
-
-
-async def ask_about_reread(tab, book, book_id):
-    """Show a read book's dates and ask whether to keep or clear them."""
-    readings = [reading["text"] for reading in (await read_review_page(tab, book_id))["sessions"]]
-    for choice in ("keep", "clear"):
-        approvals.remember((book_id, "reread", choice))
-    return (
-        f"NOT SAVED YET. {describe(book)} is on Read, so this would be a reread. Its "
-        f"reading dates: {'; '.join(readings) or 'none'}. Ask the user whether to keep "
-        "them and start a new reading, or clear them so this counts as their first "
-        "read. Clearing takes those readings out of the Reading Challenge, but the "
-        "rating and review stay either way. Then call again with old_dates \"keep\" or "
-        "\"clear\", and confirmed=true."
-    )
-
-
-# Finished books whose rating or review would be lost, by book_id, with what that is
-# and when it was shown. remove_from_shelves adds them here, and remove_rated_book needs
-# them to be here.
-removals_to_approve = {}
-
-
-def removal_shown(book_id):
-    """What the user was shown would be deleted with book_id, or None if not recently."""
-    would_delete, shown_at = removals_to_approve.get(book_id, (None, 0))
-    return would_delete if is_recent(shown_at) else None
+    return done
 
 
 @mcp.tool(annotations=CHANGES_ACCOUNT)
@@ -769,9 +642,9 @@ async def remove_from_shelves(book_id: int, query: str) -> str:
     Use this only when the user clearly asks to remove a book. To move a book to another
     shelf, or if they gave up on it, use set_shelf.
 
-    This removes the book straight away, with no need to ask first. The exception is a
-    book on the Read shelf with a rating or review: that isn't removed, and the result
-    says what to do next.
+    This also permanently deletes the user's rating, review and reading dates for the
+    book. For a book on the Read shelf, the result includes the rating and review that
+    were deleted, so pass them on to the user.
 
     Get book_id from search_books, and pass the same query here. If the book came from
     get_shelf, use its title and author as the query; there is no need to search first.
@@ -783,61 +656,18 @@ async def remove_from_shelves(book_id: int, query: str) -> str:
         shelf = book["my_shelf"]
         if not shelf:
             return f"{describe(book)} isn't on any shelf. Nothing was changed."
+        deleted = ""
         if shelf.lower() == "read":
+            # Deleting these can't be undone, so give them back in the result.
             mine = await read_review_page(tab, book_id)
             if mine["rating"] or mine["review"]:
-                would_delete = (
-                    f"rating: {mine['rating'] or 'none'}, "
+                deleted = (
+                    f" This was deleted with it: rating: {mine['rating'] or 'none'}, "
                     f"review: {mine['review'] or 'none'}"
-                )
-                removals_to_approve[book_id] = (would_delete, time.time())
-                return (
-                    f"NOT REMOVED YET. {describe(book)} is on Read, and removing it "
-                    f"would permanently delete this:\n{would_delete}\nShow the user all "
-                    "of it and ask if they're sure. If they are, call remove_rated_book "
-                    "with exactly that text as would_delete."
                 )
             book, area = await open_book(tab, book_id, query)
         await save_shelf(tab, area, book, book_id, None)
-    return f"Removed. {describe(book)} was on {shelf}."
-
-
-# Claude Code asks the user to approve every call to a tool with this setting, whatever
-# their permission mode or rules. Other MCP clients may ignore it.
-ALWAYS_ASK = {"anthropic/requiresUserInteraction": True}
-
-
-@mcp.tool(annotations=CHANGES_ACCOUNT, meta=ALWAYS_ASK)
-async def remove_rated_book(
-    book_id: int, query: str, title: str, would_delete: str
-) -> str:
-    """Remove a finished book, permanently deleting the user's rating and review of it.
-
-    Call this only when remove_from_shelves said to, and only once the user has seen what
-    would be deleted and agreed. Use the same book_id and query. title is the book's
-    title and author, and would_delete is the text from remove_from_shelves, so the user
-    can see what they are approving.
-
-    If the result is unclear, do not call again: tell the user to check Goodreads.
-    """
-    expected = removal_shown(book_id)
-    if expected is None or would_delete.split() != expected.split():
-        raise RuntimeError(
-            "Nothing was removed. Call remove_from_shelves first, and pass on exactly "
-            "what it says would be deleted."
-        )
-    async with browser_lock, browser_page() as tab:
-        book, area = await open_book(tab, book_id, query)
-        if not book["my_shelf"]:
-            return f"{describe(book)} isn't on any shelf. Nothing was changed."
-        # The user approved a title, so make sure it belongs to this book.
-        if book["title"].split(" by ")[0].lower() not in title.lower():
-            raise RuntimeError(
-                f"Nothing was removed. Book {book_id} is {describe(book)}, not {title}."
-            )
-        del removals_to_approve[book_id]
-        await save_shelf(tab, area, book, book_id, None)
-    return f"Removed. {describe(book)} was on {book['my_shelf']}, with {expected}."
+    return f"Removed. {describe(book)} was on {shelf}.{deleted}"
 
 
 SERVE_PORT = 8765
@@ -873,21 +703,9 @@ def serve():
 async def try_tool(tool, **arguments):
     try:
         print(await tool(**arguments))
-        if approvals.waiting and input("Go ahead? [y/N] ").strip().lower() == "y":
-            print(await tool(**arguments, confirmed=True))
     except RuntimeError as error:
         sys.exit(f"FAILED: {error}")
 
-
-async def try_remove(book_id, query):
-    try:
-        result = await remove_from_shelves(book_id, query)
-        print(result)
-        would_delete = removal_shown(book_id)
-        if would_delete and input("Go ahead? [y/N] ").strip().lower() == "y":
-            print(await remove_rated_book(book_id, query, result, would_delete))
-    except RuntimeError as error:
-        sys.exit(f"FAILED: {error}")
 
 async def test():
     shelves = ["currently-reading", "to-read", "read"]
@@ -967,11 +785,10 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["shelf"] and sys.argv[2:3] and sys.argv[2] in SHELF_NAMES:
         asyncio.run(try_tool(get_shelf, shelf=sys.argv[2]))
     elif sys.argv[1:2] == ["remove"] and len(sys.argv) > 3:
-        asyncio.run(try_remove(int(sys.argv[2]), " ".join(sys.argv[3:])))
-    elif sys.argv[1:] in (["ask", "on"], ["ask", "off"]):
-        change_setting("ask_before_changes", sys.argv[2] == "on")
-        print(f"Asking before changes is {sys.argv[2]}. Claude is told this when a chat "
-              "starts.\nIf 'python server.py serve' is running, restart it too.")
+        asyncio.run(try_tool(
+            remove_from_shelves,
+            book_id=int(sys.argv[2]), query=" ".join(sys.argv[3:]),
+        ))
     elif sys.argv[1:] in (["window", "on"], ["window", "off"]):
         change_setting("show_window", sys.argv[2] == "on")
         print(f"Showing the Chrome window is {sys.argv[2]}.")
@@ -984,7 +801,7 @@ if __name__ == "__main__":
             book_id=int(sys.argv[2]),
             shelf=sys.argv[3],
             query=" ".join(a for a in sys.argv[4:] if a not in flags),
-            old_dates=flags[0].split("=", 1)[1] if flags else None,
+            old_dates=flags[0].split("=", 1)[1] if flags else "keep",
         ))
     elif sys.argv[1:2] == ["dates"] and 4 <= len(sys.argv) <= 5:
         asyncio.run(try_tool(
