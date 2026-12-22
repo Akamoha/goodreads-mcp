@@ -404,6 +404,16 @@ async def save_review(
         if not (finish or new_date or new_rating or new_review):
             return f"{title} already shows all of that. Nothing was changed."
 
+        def all_saved(page):
+            """Whether the page shows every change, and everything that was kept."""
+            finish_dates = [reading["finished"] for reading in page["sessions"]]
+            return (
+                page["shelf"].lower() == "read"
+                and page["rating"] == (rating if new_rating else before["rating"])
+                and same_text(page["review"], review if new_review else before["review"])
+                and (not finished_on or finished_on in finish_dates)
+            )
+
         forget(HOME, "currently-reading", "read")
         doing = "nothing yet"
         try:
@@ -435,7 +445,7 @@ async def save_review(
                     session if new_date else 0,
                 )
             doing = "checking the result"
-            after = await read_review_page(tab, book_id)
+            after = await read_review_page(tab, book_id, all_saved)
         except (PlaywrightError, RuntimeError) as error:
             raise RuntimeError(
                 f"Something went wrong while {doing} for {title}: "

@@ -230,5 +230,84 @@ class EditCurrentReadingTest(unittest.IsolatedAsyncioTestCase):
         self.post_review_form.assert_not_awaited()
 
 
+class OpenPageTest(unittest.IsolatedAsyncioTestCase):
+    async def open(self, content):
+        tab = mock.MagicMock(url=URL)
+        tab.goto = mock.AsyncMock()
+        tab.wait_for_selector = mock.AsyncMock(side_effect=PlaywrightTimeout("Timeout"))
+        tab.content = mock.AsyncMock(return_value=content)
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(browser, "DEBUG_HTML", Path(folder) / "debug.html"):
+            await browser.open_page(tab, URL, "#booksBody")
+
+    async def test_a_bot_check_isnt_blamed_on_the_sign_in(self):
+        with self.assertRaises(browser.GoodreadsNotResponding) as caught:
+            await self.open('<div id="challenge-container"></div>')
+        self.assertIn("automated", str(caught.exception))
+        self.assertNotIn("login", str(caught.exception))
+
+    async def test_a_bot_check_when_searching_isnt_called_no_results(self):
+        tab = mock.MagicMock(url=URL)
+        tab.goto = mock.AsyncMock()
+        tab.wait_for_selector = mock.AsyncMock(side_effect=PlaywrightTimeout("Timeout"))
+        tab.content = mock.AsyncMock(return_value='<div id="challenge-container"></div>')
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(browser, "DEBUG_HTML", Path(folder) / "debug.html"):
+            with self.assertRaises(browser.GoodreadsNotResponding):
+                await browser.open_search(tab, "dune")
+
+    async def test_another_unreadable_page_suggests_signing_in(self):
+        with self.assertRaisesRegex(RuntimeError, "server.py login"):
+            await self.open("<p>Something else</p>")
+
+
+class ReadReviewPageTest(unittest.IsolatedAsyncioTestCase):
+    EMPTY = {"rating": None}
+    LOADED = {"rating": 4.5}
+
+    async def read(self, states, *arguments):
+        tab = mock.MagicMock()
+        tab.locator.return_value.wait_for = mock.AsyncMock()
+        tab.wait_for_timeout = mock.AsyncMock()
+        self.waited = tab.wait_for_timeout
+        with mock.patch.multiple(
+            browser, open_page=mock.AsyncMock(),
+            review_page_now=mock.AsyncMock(side_effect=states),
+        ):
+            return await browser.read_review_page(tab, 1, *arguments)
+
+    def expected(self, page):
+        return page == self.LOADED
+
+    async def test_it_stops_waiting_once_the_page_shows_what_is_expected(self):
+        page = await self.read([self.EMPTY, self.LOADED], self.expected)
+        self.assertEqual(page, self.LOADED)
+        self.assertEqual(self.waited.await_count, 1)
+
+    async def test_it_waits_the_full_time_if_that_never_shows(self):
+        page = await self.read([self.EMPTY] * 100, self.expected)
+        self.assertEqual(page, self.EMPTY)
+        waited = sum(call.args[0] for call in self.waited.await_args_list)
+        self.assertGreaterEqual(waited, 4_000)
+
+    async def test_it_waits_the_full_time_when_nothing_is_expected(self):
+        await self.read([self.LOADED])
+        self.waited.assert_awaited_once_with(browser.STARTING_UP)
+
+
+class IsReviewSaveTest(unittest.TestCase):
+    def test_only_goodreads_answer_to_a_save_counts(self):
+        edit_page = "https://www.goodreads.com/review/edit/123"
+        for method, url, expected in [
+            ("POST", edit_page, True),
+            ("GET", edit_page, False),
+            ("POST", "https://www.goodreads.com/logging", False),
+        ]:
+            with self.subTest(method=method, url=url):
+                response = mock.Mock(url=url)
+                response.request.method = method
+                self.assertIs(browser.is_review_save(response), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

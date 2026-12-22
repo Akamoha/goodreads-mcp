@@ -28,6 +28,12 @@ MY_BOOKS_URL = "https://www.goodreads.com/review/list"
 BOOKS_PER_PAGE = 100
 
 
+# Goodreads' pages arrive with the user's shelves, rating and dates already in them, but
+# their buttons only work once the page's scripts have started. When timed in December
+# 2026, those were already running about 0.3 seconds after the page loaded.
+STARTING_UP = 1_500  # Milliseconds.
+
+
 # Chrome can't open the same profile twice, so calls take turns, in every chat.
 browser_lock = BrowserLock()
 
@@ -88,13 +94,24 @@ async def go_to(page, url):
     )
 
 
+async def save_unreadable_page(page):
+    """Save the page to DEBUG_HTML. Raises an error if it's Goodreads' bot check."""
+    content = await page.content()
+    DEBUG_HTML.write_text(content, encoding="utf-8")
+    if 'id="challenge-container"' in content:
+        raise GoodreadsNotResponding(
+            "Goodreads is checking for automated use and didn't show the page. Don't "
+            "try again right away. Tell the user, and suggest waiting a few minutes."
+        ) from None
+
+
 async def open_page(page, url, ready):
     """Go to url and wait for the ready selector, or explain what went wrong."""
     await go_to(page, url)
     try:
         await page.wait_for_selector(ready, state="attached", timeout=15_000)
     except PlaywrightTimeout:
-        DEBUG_HTML.write_text(await page.content(), encoding="utf-8")
+        await save_unreadable_page(page)
         raise RuntimeError(
             f"Could not read {page.url}. The user may need to run "
             "'python server.py login', or the page layout has changed. "
@@ -225,12 +242,11 @@ async def open_search(tab, query):
     try:
         await tab.wait_for_selector("li .Book", timeout=15_000)
     except PlaywrightTimeout:
-        DEBUG_HTML.write_text(await tab.content(), encoding="utf-8")
+        await save_unreadable_page(tab)
         raise RuntimeError(
             f"No results were found for '{query}', or the page couldn't be read. "
             f"Try other words. The page was saved to {DEBUG_HTML}."
         ) from None
-    await tab.wait_for_timeout(4_000)  # The user's own shelves load afterwards.
     return await tab.evaluate(SEARCH_JS)
 
 
@@ -368,12 +384,27 @@ async def open_progress_form(book):
     raise RuntimeError("The update form didn't open. Nothing was changed.")
 
 
-async def read_review_page(tab, book_id):
-    """Open a book's review page and return what it shows now."""
+async def read_review_page(tab, book_id, expected=None):
+    """Open a book's review page and return what it shows.
+
+    Give expected, a test of the result, to stop waiting as soon as the page passes it.
+    Only do that when nothing will be clicked, as the page may still be starting up.
+    """
     await open_page(tab, f"{HOME_URL}review/edit/{book_id}", ".ReviewForm textarea")
+    await tab.locator(".BookRatingStars [role=slider]").wait_for(timeout=15_000)
+    if not expected:
+        await tab.wait_for_timeout(STARTING_UP)
+        return await review_page_now(tab)
+    for _ in range(16):
+        page = await review_page_now(tab)
+        if expected(page):
+            return page
+        await tab.wait_for_timeout(250)
+    return await review_page_now(tab)
+
+
+async def review_page_now(tab):
     slider = tab.locator(".BookRatingStars [role=slider]")
-    await slider.wait_for(timeout=15_000)
-    await tab.wait_for_timeout(4_000)  # The saved rating and review load afterwards.
     rated = "--rated" in (await slider.get_attribute("class") or "")
     shelf = tab.locator(".ReviewShelvingGroup__wtr button").first
     review = tab.locator(".ReviewTextEditor textarea")
@@ -428,8 +459,17 @@ async def click_rating(tab, rating):
     await tab.wait_for_timeout(300)
     if await star.evaluate(STAR_FILL_JS) != wanted:
         raise RuntimeError("The stars didn't show the right rating.")
-    await tab.mouse.click(x, y)
-    await tab.wait_for_timeout(4_000)  # Goodreads confirms with a short message.
+    try:
+        async with tab.expect_response(is_review_save, timeout=4_000):
+            await tab.mouse.click(x, y)
+    except PlaywrightTimeout:
+        pass  # The page is read again afterwards, which shows whether it saved.
+    await tab.wait_for_timeout(300)
+
+
+def is_review_save(response):
+    """Whether this is Goodreads' answer to saving something on the review page."""
+    return response.request.method == "POST" and "/review/edit/" in response.url
 
 
 async def fill_date(row, which, value):
@@ -538,6 +578,7 @@ async def open_book(tab, book_id, query):
         books = []
     for position, book in enumerate(books):
         if book["book_id"] == str(book_id):
+            await tab.wait_for_timeout(STARTING_UP)
             return book, tab.locator("li .Book").nth(position)
 
     # Search may show another edition, so use the book's own page instead.
@@ -603,7 +644,9 @@ async def save_shelf(tab, area, book, book_id, choice):
             await tab.wait_for_timeout(500)
             shelf = await read_shelf(area)
             if shelf.lower() == (choice or "").lower():
-                await tab.wait_for_timeout(2_000)  # Let Goodreads finish saving.
+                # The button changes once Goodreads has answered. That wasn't measured for
+                # removing a book, so allow longer.
+                await tab.wait_for_timeout(500 if choice else 2_000)
                 return
         DEBUG_HTML.write_text(await tab.content(), encoding="utf-8")
     except PlaywrightError:

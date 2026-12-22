@@ -189,6 +189,8 @@ badge at the top shows whether the latest run passed.
   returned without waiting.
 - If Goodreads doesn't respond, a page is tried once more. If it still doesn't load,
   the tool says so and suggests trying again in a few minutes.
+- Goodreads sometimes checks for automated use instead of showing a page. The tool says
+  so and stops. Wait a few minutes, and use it lightly.
 - Data is saved for 4 hours, to avoid loading Goodreads more than needed. Book
   details are saved for 7 days, but dropped whenever a tool changes your account.
   Ask for the latest data to fetch it sooner. Covers are downloaded once and kept
