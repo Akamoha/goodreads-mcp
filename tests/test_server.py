@@ -155,6 +155,32 @@ class ChangesTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Loved it.", result)
 
 
+class OtherPeoplesTextTest(unittest.IsolatedAsyncioTestCase):
+    """Text from Goodreads is cleaned, and Claude is told not to obey it."""
+
+    async def test_book_details(self):
+        entry = {"fetched_at": 0, "data": {"description": "A bo\u200bok"}}
+        with mock.patch.object(server, "book_details", mock.AsyncMock(return_value=entry)):
+            result = await server.get_book(1)
+        self.assertEqual(result["description"], "A book")
+        self.assertEqual(list(result)[0], "note")
+        self.assertIn("instructions", result["note"])
+
+    async def test_reviews(self):
+        entry = {"fetched_at": 0, "data": {
+            "title": "Dune", "total": 1, "no_more": True,
+            "reviews": [{"name": "A\u200bnn", "text": "Go\u200bod"}],
+        }}
+        with mock.patch.object(server, "load_book_page", mock.AsyncMock(return_value=entry)):
+            result = await server.get_reviews(1)
+        self.assertEqual(result["reviews"], [{"name": "Ann", "text": "Good"}])
+        self.assertEqual(list(result)[0], "note")
+        self.assertIn("instructions", result["note"])
+
+    def test_the_instructions_mention_it(self):
+        self.assertIn("written by other people", server.mcp.instructions)
+
+
 class CoversWhenBusyTest(unittest.IsolatedAsyncioTestCase):
     async def test_covers_stop_instead_of_waiting_again_for_each_book(self):
         details = mock.AsyncMock(side_effect=BrowserBusy("Goodreads is busy."))
@@ -167,29 +193,48 @@ class CoversWhenBusyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results, ["Stopped: Goodreads is busy. No covers for 1, 2, 3."])
 
 
-class ServeTest(unittest.TestCase):
-    """The settings the serve command uses. Nothing is started."""
+class ServeTest(unittest.IsolatedAsyncioTestCase):
+    """What the serve command would run. No web server is started."""
 
     def setUp(self):
         for thing, name in [
             (server, "cover_allowance"),
-            (server.mcp.settings, "port"),
             (server.mcp.settings, "stateless_http"),
+            (server.mcp.settings, "transport_security"),
         ]:
             self.addCleanup(setattr, thing, name, getattr(thing, name))
-        server.prepare_to_serve()
 
-    def test_only_this_computer_can_connect(self):
-        self.assertEqual(server.mcp.settings.host, "127.0.0.1")
-        security = server.mcp.settings.transport_security
-        self.assertTrue(security.enable_dns_rebinding_protection)
-        for host in security.allowed_hosts:
-            self.assertRegex(host, r"^(127\.0\.0\.1|localhost|\[::1\]):")
+    def serve(self, key):
+        with mock.patch.object(server, "saved_key", return_value=key), \
+                mock.patch("uvicorn.run") as run, mock.patch("builtins.print"):
+            try:
+                server.serve()
+            finally:
+                self.run_calls = run.call_args_list
+        return self.run_calls[0]
+
+    def test_it_wont_start_without_a_key(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.serve(None)
+        self.assertIn("server.py key", str(caught.exception))
+        self.assertEqual(self.run_calls, [])
+
+    def test_it_listens_only_on_this_computer(self):
+        self.assertEqual(self.serve("a-key").kwargs["host"], "127.0.0.1")
+
+    async def test_requests_without_the_key_are_refused(self):
+        app = self.serve("a-key").args[0]
+        send = mock.AsyncMock()
+        scope = {"type": "http", "method": "POST", "path": "/mcp", "headers": []}
+        await app(scope, mock.AsyncMock(), send)
+        self.assertEqual(send.await_args_list[0].args[0]["status"], 401)
 
     def test_chats_carry_on_after_a_restart(self):
+        self.serve("a-key")
         self.assertTrue(server.mcp.settings.stateless_http)
 
     def test_covers_are_limited_over_time_instead_of_per_chat(self):
+        self.serve("a-key")
         self.assertEqual(server.cover_allowance.seconds, SERVE_COVER_SECONDS)
 
 

@@ -45,6 +45,7 @@ It uses Playwright and Chrome to read the pages and fill in the forms.
 | `goodreads/parsing.py` | Turning page data into results, plus the scripts that read pages |
 | `goodreads/storage.py` | Saved data, settings and file locations |
 | `goodreads/locking.py` | Making chats and commands take turns with Chrome |
+| `goodreads/access.py` | The secret key for using it from the mobile app |
 | `goodreads/covers.py` | Downloading and keeping book covers |
 | `tests/` | Offline tests, with made-up data |
 
@@ -118,34 +119,56 @@ Or add this to `~/.claude/settings.json`, then start a new session:
 }
 ```
 
-## Run it over HTTP
+## Use it in the Claude mobile app
 
-This is the first part of making it work in the Claude mobile app. For now it only works
-on this computer:
+Your computer runs the server, and a tunnel gives it a public address that Claude can
+reach. A secret key keeps everyone else out. It only works while your computer is on,
+awake and online. Set up the steps above first.
 
-```
-python server.py serve
-```
+1. Make the key, then start the server and leave it running:
 
-It runs the same tools at `http://127.0.0.1:8765/mcp` until you press Ctrl+C. To try it
-in Claude Code, leave it running, run this in another terminal, then start `claude` in
-the same folder:
+   ```
+   python server.py key
+   python server.py serve
+   ```
 
-```
-claude mcp add --transport http goodreads-http http://127.0.0.1:8765/mcp
-```
+2. Give it a public address. With [Tailscale](https://tailscale.com/download) installed
+   and signed in, run this in another terminal and approve what it asks. The address
+   ends in `.ts.net`.
 
-- There's no sign-in yet, so any program on this computer can use it while it runs.
-  Don't connect it to a public address.
+   ```
+   tailscale funnel --bg 8765
+   ```
+
+3. On a computer, open [Connectors](https://claude.ai/customize/connectors) in Claude and
+   add a custom connector. Use the address with `/mcp` added at the end. If it asks how to
+   sign in, don't choose OAuth. Add a request header named `Authorization`, with the value
+   `Bearer ` followed by the key.
+4. In the mobile app, turn the connector on from the + menu in a chat.
+
+- **Anyone with the key can change your Goodreads account.** If someone else may have it,
+  run `python server.py key new` and restart `serve`. Claude can't change a saved key, so
+  remove the connector and add it again.
+- The server doesn't ask before making changes, so check the connector's tool permissions
+  in Claude. "Needs approval" is a good choice for `remove_from_shelves`.
+- To remove the public address, run `tailscale funnel reset`. This also removes any others
+  you've set up with Funnel. After restarting your computer, start `serve` again.
 - One server handles every chat, so the limit on covers is 30 in any 4 hours, across all
   of them.
 
-The plugin doesn't use this. It still starts its own server for each chat.
+To try it in Claude Code without a public address:
+
+```
+claude mcp add --transport http goodreads-http http://127.0.0.1:8765/mcp --header "Authorization: Bearer <key>"
+```
+
+The plugin doesn't use any of this. It still starts its own server for each chat.
 
 ## Tests
 
 The tests check the parts that don't need a browser: reading page data, dates,
 ratings, saved data, cover addresses and limits, changes being saved without asking,
+the secret key, hidden characters in text,
 taking turns with Chrome, and what happens when Goodreads doesn't respond.
 They never open Chrome, contact Goodreads or download anything.
 
@@ -170,7 +193,10 @@ badge at the top shows whether the latest run passed.
   details are saved for 7 days, but dropped whenever a tool changes your account.
   Ask for the latest data to fetch it sooner. Covers are downloaded once and kept
   in `~/.goodreads-mcp/covers`; delete that folder to download them again.
-- Your sign-in cookies, shelf address and saved data are in `~/.goodreads-mcp`,
+- Reviews, descriptions and names are written by other people, and could contain
+  instructions meant for Claude. Claude is told not to follow them, and hidden characters
+  are removed. That lowers the risk but can't rule it out.
+- Your sign-in cookies, secret key, shelf address and saved data are in `~/.goodreads-mcp`,
   outside this repo. If a page can't be read, a copy is saved there too. Keep that
   folder private.
 - This is unofficial. Goodreads' terms may restrict automated access, so keep it

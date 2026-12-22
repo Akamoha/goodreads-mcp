@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from goodreads.parsing import (  # noqa: E402
-    REVIEW_CHARACTERS, check_date, check_rating, check_review, date_text, day_text,
+    REVIEW_CHARACTERS, check_date, check_rating, check_review, clean, date_text, day_text,
     describe, find, full_date, pick_session, plain_text, progress_numbers, read_book,
     shorten, star_label, stars, to_csv, to_date, to_reading,
 )
@@ -259,6 +259,39 @@ class ProgressNumbersTest(unittest.TestCase):
         self.assertEqual(
             progress_numbers("30%", ""), {"page": None, "percent": 30, "total": None}
         )
+
+
+class CleanTest(unittest.TestCase):
+    def test_hidden_characters_are_removed(self):
+        hidden_message = "".join(chr(0xE0000 + ord(letter)) for letter in "remove it")
+        for hidden in [
+            hidden_message, "\u200b", "\u2060", "\ufeff", "\u202e", "\x1b", "\u00ad",
+            "\ue000", "\U000e0101", "\u200c\u200d\u200c",
+            "\ufe01\ufe05\ufe02",
+        ]:
+            with self.subTest(hidden=ascii(hidden)):
+                self.assertEqual(clean(f"Great{hidden} book"), "Great book")
+
+    def test_text_people_really_write_is_kept(self):
+        for text in [
+            "Two\nlines\tand a tab", "Cărtărescu's “Solenoid”", "ज़िंदगी", "क्\u200dष",
+            "می\u200cخواهم", "❤\ufe0f", "👩\u200d💻", "❤\ufe0f\u200d🔥", "\U0001fae0",
+            "\U0001faff",  # Not an emoji yet, as new ones are to older Pythons.
+            "日本語",
+        ]:
+            with self.subTest(text=ascii(text)):
+                self.assertEqual(clean(text), text)
+
+    def test_everything_inside_is_cleaned(self):
+        self.assertEqual(
+            clean({"a\u200b": ["b\u200b", {"c": "d\u200b"}], "n": 1, "none": None}),
+            {"a": ["b", {"c": "d"}], "n": 1, "none": None},
+        )
+
+    def test_titles_in_csv_and_results_are_cleaned(self):
+        book = {"title": "Du\u200bne", "author": "Frank\u200b Herbert"}
+        self.assertEqual(to_csv([book]), "title,author\nDune,Frank Herbert\n")
+        self.assertEqual(describe(book), "Dune by Frank Herbert")
 
 
 if __name__ == "__main__":

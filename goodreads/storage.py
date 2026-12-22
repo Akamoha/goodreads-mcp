@@ -29,6 +29,9 @@ COVERS_DIR = PROFILE_DIR / "covers"
 # Only the user changes these, with the window command. No tool does.
 SETTINGS_FILE = PROFILE_DIR / "settings.json"
 
+# What requests to the serve command must include. The key command makes it.
+KEY_FILE = PROFILE_DIR / "serve_key.txt"
+
 # Locked while Chrome is in use, so other copies of the server wait their turn.
 LOCK_FILE = PROFILE_DIR / "browser.lock"
 
