@@ -29,6 +29,9 @@ COVERS_DIR = PROFILE_DIR / "covers"
 # Only the user changes these, with the ask and window commands. No tool does.
 SETTINGS_FILE = PROFILE_DIR / "settings.json"
 
+# Locked while Chrome is in use, so other copies of the server wait their turn.
+LOCK_FILE = PROFILE_DIR / "browser.lock"
+
 # When a page can't be read, it is saved here so the cause can be found.
 DEBUG_HTML = PROFILE_DIR / "debug.html"
 

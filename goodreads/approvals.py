@@ -3,6 +3,11 @@
 Also what Claude is told about previews, so it knows ahead of time whether a change
 will be saved straight away or shown to the user first.
 """
+import time
+
+# An answer to a preview counts for this long. After that, the preview is shown again,
+# so an old one can't be approved by mistake, even from another chat.
+PREVIEW_SECONDS = 30 * 60
 
 # These show a preview first even when the user has turned asking off.
 ALWAYS_PREVIEWED = [
@@ -64,22 +69,32 @@ def saved_note(confirmed):
     )
 
 
+def is_recent(shown_at):
+    """Whether a preview shown at this time can still be approved."""
+    return time.time() - shown_at < PREVIEW_SECONDS
+
+
 class Approvals:
     """Each change is a tuple saying exactly what would change.
 
     A tool first shows the user a preview and remembers the change. The change goes
     ahead only when the tool is called again with confirmed=True and the very same
-    change, so Claude can't approve something the user wasn't shown.
+    change, so Claude can't approve something the user wasn't shown. A preview that is
+    no longer recent has to be shown again.
     """
 
     def __init__(self):
-        self.waiting = set()
+        self.waiting = {}  # Each change, and when it was shown.
 
     def remember(self, change):
-        self.waiting.add(change)
+        self.waiting = {
+            old: shown_at for old, shown_at in self.waiting.items() if is_recent(shown_at)
+        }
+        self.waiting[change] = time.time()
 
     def is_approved(self, change, confirmed):
-        return bool(confirmed) and change in self.waiting
+        shown_at = self.waiting.get(change)
+        return bool(confirmed) and shown_at is not None and is_recent(shown_at)
 
     def needs_preview(self, change, confirmed, ask):
         """Whether to show change to the user first. If so, it's remembered.
@@ -93,4 +108,4 @@ class Approvals:
         return False
 
     def done(self, change):
-        self.waiting.discard(change)
+        self.waiting.pop(change, None)

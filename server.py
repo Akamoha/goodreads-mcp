@@ -23,11 +23,13 @@ python server.py remove <book_id> <words>
 (<words> are what to search for to find the book, such as its title)
 
 python server.py           run the MCP server (your MCP client does this)
+python server.py serve     run it over HTTP instead, for this computer only
 """
 import asyncio
 import json
 import re
 import sys
+import time
 from datetime import date
 from typing import Literal
 
@@ -36,9 +38,12 @@ from mcp.types import ToolAnnotations
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
-from goodreads.approvals import Approvals, add_preview_rules, asking_rules, saved_note
+from goodreads.approvals import (
+    Approvals, add_preview_rules, asking_rules, is_recent, saved_note,
+)
 from goodreads.covers import (
-    CoverAllowance, download_cover, remember_title, saved_cover, saved_title,
+    SERVE_COVER_SECONDS, CoverAllowance, download_cover, remember_title, saved_cover,
+    saved_title,
 )
 from goodreads.browser import (
     MY_BOOKS_URL, GoodreadsNotResponding, browser_lock, browser_page, clear_old_readings, click_finished,
@@ -47,6 +52,7 @@ from goodreads.browser import (
     read_page_data, read_readings_until, read_review_page, recently_found,
     rewrite_readings, save_shelf,
 )
+from goodreads.locking import BrowserBusy
 from goodreads.parsing import (
     HOME_URL, REVIEWS_DEFAULT, REVIEWS_MAX, SHELF_NAMES, check_date, check_rating,
     check_review, day_text, describe, pick_session, progress_numbers, read_book,
@@ -63,8 +69,9 @@ CHANGES_ACCOUNT = ToolAnnotations(
     readOnlyHint=False, destructiveHint=True, openWorldHint=True
 )
 
-# Each chat starts its own server, so this is the setting when the chat began. The
-# tools still check the setting itself each time they make a change.
+# Each chat starts its own server, so this is the setting when the chat began, or when
+# the serve command did. The tools still check the setting itself each time they make a
+# change.
 ASKING_AT_START = ask_before_changes()
 
 mcp = FastMCP(
@@ -237,9 +244,10 @@ async def get_covers(book_ids: list[int]) -> list:
     computer. If the pictures can't be shown in the chat, show or open those files
     instead. Covers are kept, so asking again doesn't contact Goodreads.
 
-    One chat can show 30 covers in all. If the user asks for covers of more than 10
-    books, such as a whole shelf, don't fetch them in batches: ask which books they'd
-    like to see, or offer up to 10, such as the first on the shelf.
+    Only 30 covers can be shown in one chat, or in any 4 hours if all chats share one
+    server. If the user asks for covers of more than 10 books, such as a whole shelf,
+    don't fetch them in batches: ask which books they'd like to see, or offer up to 10,
+    such as the first on the shelf.
     """
     book_ids = list(dict.fromkeys(book_ids))
     if not book_ids:
@@ -251,7 +259,7 @@ async def get_covers(book_ids: list[int]) -> list:
         if not path:
             try:
                 book = (await book_details(book_id))["data"]
-            except GoodreadsNotResponding as error:
+            except (GoodreadsNotResponding, BrowserBusy) as error:
                 left = ", ".join(map(str, book_ids[number:]))
                 results.append(f"Stopped: {str(error).splitlines()[0]} No covers for {left}.")
                 break
@@ -742,9 +750,16 @@ async def ask_about_reread(tab, book, book_id):
     )
 
 
-# Finished books whose rating or review would be lost, by book_id, with what that is.
-# remove_from_shelves adds them here, and remove_rated_book needs them to be here.
+# Finished books whose rating or review would be lost, by book_id, with what that is
+# and when it was shown. remove_from_shelves adds them here, and remove_rated_book needs
+# them to be here.
 removals_to_approve = {}
+
+
+def removal_shown(book_id):
+    """What the user was shown would be deleted with book_id, or None if not recently."""
+    would_delete, shown_at = removals_to_approve.get(book_id, (None, 0))
+    return would_delete if is_recent(shown_at) else None
 
 
 @mcp.tool(annotations=CHANGES_ACCOUNT)
@@ -775,7 +790,7 @@ async def remove_from_shelves(book_id: int, query: str) -> str:
                     f"rating: {mine['rating'] or 'none'}, "
                     f"review: {mine['review'] or 'none'}"
                 )
-                removals_to_approve[book_id] = would_delete
+                removals_to_approve[book_id] = (would_delete, time.time())
                 return (
                     f"NOT REMOVED YET. {describe(book)} is on Read, and removing it "
                     f"would permanently delete this:\n{would_delete}\nShow the user all "
@@ -805,7 +820,7 @@ async def remove_rated_book(
 
     If the result is unclear, do not call again: tell the user to check Goodreads.
     """
-    expected = removals_to_approve.get(book_id)
+    expected = removal_shown(book_id)
     if expected is None or would_delete.split() != expected.split():
         raise RuntimeError(
             "Nothing was removed. Call remove_from_shelves first, and pass on exactly "
@@ -824,6 +839,37 @@ async def remove_rated_book(
         await save_shelf(tab, area, book, book_id, None)
     return f"Removed. {describe(book)} was on {book['my_shelf']}, with {expected}."
 
+
+SERVE_PORT = 8765
+
+
+def prepare_to_serve():
+    """Set up the server for HTTP, where one copy of it handles every chat.
+
+    There's no sign-in yet, so it must only listen on this computer. That is FastMCP's
+    default, which also refuses requests that web pages send to it.
+    """
+    global cover_allowance
+    cover_allowance = CoverAllowance(seconds=SERVE_COVER_SECONDS)
+    mcp.settings.port = SERVE_PORT
+    # Each request stands alone, so chats carry on after the server is restarted.
+    mcp.settings.stateless_http = True
+
+
+def serve():
+    prepare_to_serve()
+    address = f"{mcp.settings.host}:{SERVE_PORT}{mcp.settings.streamable_http_path}"
+    print(
+        f"Serving at http://{address}. Press Ctrl+C to stop.\n"
+        "There's no sign-in, so any program on this computer can use it. Don't connect "
+        "it\nto a public address."
+    )
+    try:
+        mcp.run(transport="streamable-http")
+    except KeyboardInterrupt:
+        print("Stopped.")
+
+
 async def try_tool(tool, **arguments):
     try:
         print(await tool(**arguments))
@@ -837,7 +883,7 @@ async def try_remove(book_id, query):
     try:
         result = await remove_from_shelves(book_id, query)
         print(result)
-        would_delete = removals_to_approve.get(book_id)
+        would_delete = removal_shown(book_id)
         if would_delete and input("Go ahead? [y/N] ").strip().lower() == "y":
             print(await remove_rated_book(book_id, query, result, would_delete))
     except RuntimeError as error:
@@ -875,7 +921,7 @@ async def try_reader(tool, **arguments):
 
 async def login():
     print("Sign in to Goodreads in the Chrome window. It closes by itself when done.")
-    async with browser_page(show_window=True) as page:
+    async with browser_lock, browser_page(show_window=True) as page:
         # Goodreads sends this address to sign-in if needed, then to
         # /review/list/<user id>, which is where we get the user's ID.
         await page.goto(MY_BOOKS_URL, wait_until="domcontentloaded")
@@ -899,7 +945,10 @@ async def login():
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["login"]:
-        asyncio.run(login())
+        try:
+            asyncio.run(login())
+        except BrowserBusy as error:
+            sys.exit(f"FAILED: {error}")
     elif sys.argv[1:2] == ["update"] and len(sys.argv) == 4:
         asyncio.run(try_tool(
             update_progress, book_id=int(sys.argv[2]), page=int(sys.argv[3])
@@ -921,7 +970,8 @@ if __name__ == "__main__":
         asyncio.run(try_remove(int(sys.argv[2]), " ".join(sys.argv[3:])))
     elif sys.argv[1:] in (["ask", "on"], ["ask", "off"]):
         change_setting("ask_before_changes", sys.argv[2] == "on")
-        print(f"Asking before changes is {sys.argv[2]}.")
+        print(f"Asking before changes is {sys.argv[2]}. Claude is told this when a chat "
+              "starts.\nIf 'python server.py serve' is running, restart it too.")
     elif sys.argv[1:] in (["window", "on"], ["window", "off"]):
         change_setting("show_window", sys.argv[2] == "on")
         print(f"Showing the Chrome window is {sys.argv[2]}.")
@@ -953,6 +1003,8 @@ if __name__ == "__main__":
         ))
     elif sys.argv[1:2] == ["covers"] and len(sys.argv) >= 3:
         asyncio.run(try_covers([int(book_id) for book_id in sys.argv[2:]]))
+    elif sys.argv[1:] == ["serve"]:
+        serve()
     elif len(sys.argv) > 1 and sys.argv[1] != "test":
         sys.exit(__doc__)
     elif sys.argv[1:2] == ["test"]:

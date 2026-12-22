@@ -44,6 +44,7 @@ It uses Playwright and Chrome to read the pages and fill in the forms.
 | `goodreads/browser.py` | Driving Chrome: opening pages, reading them, clicking buttons |
 | `goodreads/parsing.py` | Turning page data into results, plus the scripts that read pages |
 | `goodreads/storage.py` | Saved data, settings and file locations |
+| `goodreads/locking.py` | Making chats and commands take turns with Chrome |
 | `goodreads/covers.py` | Downloading and keeping book covers |
 | `goodreads/approvals.py` | Previews of changes waiting for your answer |
 | `tests/` | Offline tests, with made-up data |
@@ -71,6 +72,8 @@ Any other book is removed straight away, along with its notes and dates.
 Claude is told at the start of each chat whether this is on and which changes always
 ask, so it knows whether a change will be saved straight away. After changing the
 setting, start a new chat for Claude to know.
+
+A preview can be approved for 30 minutes. After that, you're shown it again.
 
 Claude Code's permission prompts for the other tools are separate from this setting.
 
@@ -131,12 +134,37 @@ Or add this to `~/.claude/settings.json`, then start a new session:
 }
 ```
 
+## Run it over HTTP
+
+This is the first part of making it work in the Claude mobile app. For now it only works
+on this computer:
+
+```
+python server.py serve
+```
+
+It runs the same tools at `http://127.0.0.1:8765/mcp` until you press Ctrl+C. To try it
+in Claude Code, leave it running, run this in another terminal, then start `claude` in
+the same folder:
+
+```
+claude mcp add --transport http goodreads-http http://127.0.0.1:8765/mcp
+```
+
+- There's no sign-in yet, so any program on this computer can use it while it runs.
+  Don't connect it to a public address.
+- One server handles every chat, so the limit on covers is 30 in any 4 hours, across all
+  of them.
+- After changing the `ask` setting, restart it so Claude is told.
+
+The plugin doesn't use this. It still starts its own server for each chat.
+
 ## Tests
 
 The tests check the parts that don't need a browser: reading page data, dates,
 ratings, saved data, approvals, cover addresses and limits, what Claude is told about
-asking, and what happens when Goodreads doesn't respond. They never open Chrome,
-contact Goodreads or download anything.
+asking, taking turns with Chrome, and what happens when Goodreads doesn't respond.
+They never open Chrome, contact Goodreads or download anything.
 
 ```
 python -m unittest discover tests
@@ -150,6 +178,8 @@ badge at the top shows whether the latest run passed.
 - Chrome opens off-screen while a tool is working, so you may see it in the taskbar.
   It isn't headless, because Goodreads returns an empty page to headless Chrome. To
   watch it work, run `python server.py window on`.
+- Only one chat or command can use Chrome at a time. The others wait up to a minute for
+  their turn, then say that Goodreads is busy.
 - If Goodreads doesn't respond, a page is tried once more. If it still doesn't load,
   the tool says so and suggests trying again in a few minutes.
 - Data is saved for 4 hours, to avoid loading Goodreads more than needed. Book

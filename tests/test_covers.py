@@ -61,6 +61,26 @@ class CoverAllowanceTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "none left"):
             allowance.check(1)
 
+    def test_a_shared_server_gets_covers_back_after_a_while(self):
+        allowance = covers.CoverAllowance(limit=2, seconds=4 * 60 * 60)
+        with mock.patch.object(covers.time, "time", return_value=0):
+            allowance.use()
+        with mock.patch.object(covers.time, "time", return_value=3 * 60 * 60):
+            allowance.use()
+            with self.assertRaisesRegex(RuntimeError, "in any 4 hours, and have none left"):
+                allowance.check(1)
+        with mock.patch.object(covers.time, "time", return_value=5 * 60 * 60):
+            allowance.check(1)  # The first one no longer counts.
+            with self.assertRaisesRegex(RuntimeError, "only 1 left.*trying again later"):
+                allowance.check(2)
+
+    def test_a_chat_doesnt_get_covers_back(self):
+        allowance = covers.CoverAllowance(limit=1)
+        with mock.patch.object(covers.time, "time", return_value=0):
+            allowance.use()
+        with self.assertRaisesRegex(RuntimeError, "starting a new chat"):
+            allowance.check(1)
+
 
 class SavedCoversTest(unittest.TestCase):
     def setUp(self):

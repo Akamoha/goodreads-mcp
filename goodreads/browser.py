@@ -12,6 +12,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 from playwright.async_api import async_playwright
 
+from goodreads.locking import BrowserLock
 from goodreads.parsing import (
     FIRST_REVIEW_JS, HOME_JS, HOME_URL, REVIEWS_JS, REVIEWS_MAX, SEARCH_JS,
     SESSIONS_JS, SHELF_COUNT_JS, SHELF_JS, STAR_FILL_JS, describe, find,
@@ -27,8 +28,8 @@ MY_BOOKS_URL = "https://www.goodreads.com/review/list"
 BOOKS_PER_PAGE = 100
 
 
-# Chrome can't open the same profile twice, so calls take turns.
-browser_lock = asyncio.Lock()
+# Chrome can't open the same profile twice, so calls take turns, in every chat.
+browser_lock = BrowserLock()
 
 
 def open_browser(p, show_window):

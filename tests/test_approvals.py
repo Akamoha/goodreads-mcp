@@ -1,13 +1,15 @@
 """Offline tests for goodreads/approvals.py: a change goes ahead only once it was shown."""
 import sys
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from goodreads.approvals import (  # noqa: E402
-    ALWAYS_PREVIEWED, Approvals, add_preview_rules, asking_rules, preview_rules,
-    saved_note,
+    ALWAYS_PREVIEWED, PREVIEW_SECONDS, Approvals, add_preview_rules, asking_rules,
+    is_recent, preview_rules, saved_note,
 )
 
 CHANGE = (123, "page", 50, "40/300 (13%)")
@@ -43,7 +45,7 @@ class ApprovalsTest(unittest.TestCase):
 
     def test_nothing_to_ask_about(self):
         self.assertFalse(self.approvals.needs_preview(CHANGE, False, ask=False))
-        self.assertEqual(self.approvals.waiting, set())
+        self.assertFalse(self.approvals.waiting)
 
     def test_is_approved(self):
         reread = (123, "reread", "keep")
@@ -52,6 +54,31 @@ class ApprovalsTest(unittest.TestCase):
         self.assertTrue(self.approvals.is_approved(reread, "keep"))
         self.assertFalse(self.approvals.is_approved(reread, None))
         self.assertFalse(self.approvals.is_approved(reread, False))
+
+    def later(self, seconds):
+        """Pretend this many seconds have passed."""
+        return mock.patch("goodreads.approvals.time.time", return_value=time.time() + seconds)
+
+    def test_an_old_preview_is_shown_again_and_can_then_be_approved(self):
+        self.approvals.needs_preview(CHANGE, False, ask=True)
+        with self.later(PREVIEW_SECONDS + 1):
+            self.assertTrue(self.approvals.needs_preview(CHANGE, True, ask=True))
+            self.assertFalse(self.approvals.needs_preview(CHANGE, True, ask=True))
+
+    def test_a_preview_can_be_approved_until_it_is_old(self):
+        self.approvals.needs_preview(CHANGE, False, ask=True)
+        with self.later(PREVIEW_SECONDS - 60):
+            self.assertFalse(self.approvals.needs_preview(CHANGE, True, ask=True))
+
+    def test_old_previews_are_forgotten(self):
+        self.approvals.remember(CHANGE)
+        with self.later(PREVIEW_SECONDS + 1):
+            self.approvals.remember((456, "page", 10, "not started"))
+        self.assertNotIn(CHANGE, self.approvals.waiting)
+
+    def test_is_recent(self):
+        self.assertTrue(is_recent(time.time()))
+        self.assertFalse(is_recent(time.time() - PREVIEW_SECONDS - 1))
 
 
 class WhatClaudeIsToldTest(unittest.TestCase):

@@ -5,6 +5,7 @@ can show one a tool returns.
 """
 import json
 import re
+import time
 import urllib.request
 from urllib.parse import urlparse
 
@@ -14,6 +15,9 @@ COVERS_MAX = 10  # In one call.
 # In one chat, since each chat starts its own server. Stops Claude from working through
 # a whole shelf ten covers at a time, which would take ages and use many tokens.
 COVERS_PER_CHAT = 30
+# With the serve command, one server handles every chat for days, so its limit is on the
+# covers shown in this long instead.
+SERVE_COVER_SECONDS = 4 * 60 * 60
 COVER_HEIGHT = 475  # Pixels. Enough for a card, and much smaller than the original.
 MAX_BYTES = 3 * 1024 * 1024
 DOWNLOAD_SECONDS = 20
@@ -27,11 +31,23 @@ TITLES_FILE = COVERS_DIR / "titles.json"
 
 
 class CoverAllowance:
-    """How many more covers this chat may show."""
+    """How many more covers may be shown.
 
-    def __init__(self, limit=COVERS_PER_CHAT):
-        self.left = limit
+    The limit is for as long as this server runs, which is one chat. If seconds is
+    given, it's for any period that long instead, across every chat using the server.
+    """
+
+    def __init__(self, limit=COVERS_PER_CHAT, seconds=None):
         self.limit = limit
+        self.seconds = seconds
+        self.shown_at = []  # When each cover was shown.
+
+    @property
+    def left(self):
+        if self.seconds is not None:
+            since = time.time() - self.seconds
+            self.shown_at = [shown for shown in self.shown_at if shown > since]
+        return self.limit - len(self.shown_at)
 
     def check(self, wanted):
         """Raise if wanted covers would go over a limit."""
@@ -40,16 +56,26 @@ class CoverAllowance:
                 f"Ask for at most {COVERS_MAX} covers at a time. If the user wants "
                 "covers for more books than that, ask which ones they'd like to see."
             )
-        if wanted > self.left:
+        left = self.left
+        if wanted > left:
+            if self.seconds is None:
+                rule = f"This chat can show {self.limit} covers in all, and has "
+                instead = "starting a new chat"
+            else:
+                hours = self.seconds // 3600
+                rule = (
+                    f"All chats together can show {self.limit} covers in any {hours} "
+                    "hours, and have "
+                )
+                instead = "trying again later"
             raise RuntimeError(
-                f"This chat can show {self.limit} covers in all, and "
-                + (f"has only {self.left} left." if self.left else "has none left.")
+                rule + (f"only {left} left." if left else "none left.")
                 + " Tell the user, and if they want more, suggest picking fewer books "
-                "or starting a new chat."
+                f"or {instead}."
             )
 
     def use(self):
-        self.left -= 1
+        self.shown_at.append(time.time())
 
 
 def is_cover_address(url):
