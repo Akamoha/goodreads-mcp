@@ -449,8 +449,8 @@ async def rewrite_readings(tab, keep, dates=None):
 
     The reading in progress comes first, then the others from newest to oldest.
 
-    dates, if given, is (started, finished) for the reading that stays. The rating
-    and review are left as they are.
+    dates holds the "started" and "finished" dates to set for the reading that stays.
+    Those not in it are left as they are, and so are the rating and review.
     """
     form = tab.locator(".ReviewForm")
     rows = form.locator(".ReadingSessionRow")
@@ -472,9 +472,8 @@ async def rewrite_readings(tab, keep, dates=None):
             await tab.wait_for_timeout(250)
         else:
             raise RuntimeError("The other readings didn't go away. Nothing was saved.")
-        if dates:
-            await fill_date(rows.first, "started", dates[0])
-            await fill_date(rows.first, "finished", dates[1])
+        for which, value in (dates or {}).items():
+            await fill_date(rows.first, which, value)
         # Nothing to post in friends' feeds: this saves the dates.
         await post_review_form(tab, "", False, None, 0)
     except (PlaywrightError, RuntimeError):
@@ -615,23 +614,46 @@ async def save_shelf(tab, area, book, book_id, choice):
     )
 
 
-async def clear_old_readings(tab, book_id):
-    """After a reread starts, remove every reading but the new one."""
-    now = await read_readings_until(
-        tab, book_id, lambda readings: sum(r["open"] for r in readings) == 1
-    )
-    open_readings = [i for i, reading in enumerate(now["sessions"]) if reading["open"]]
-    if len(open_readings) != 1:
-        raise RuntimeError(f"Expected 1 new reading, but found {len(open_readings)}.")
-    if len(now["sessions"]) == 1:
-        return
-    forget(HOME)
-    await rewrite_readings(tab, open_readings[0])
-    after = (await read_readings_until(
-        tab, book_id, lambda readings: len(readings) == 1 and readings[0]["open"]
+async def edit_current_reading(tab, book_id, started_on, clear):
+    """Set when the reading in progress started, delete the other readings, or both.
+
+    started_on can be None to leave it as it is. Returns whether anything was changed.
+    """
+    # A reading that was only just started can take a while to show.
+    readings = (await read_readings_until(
+        tab, book_id, lambda now: sum(r["open"] for r in now) == 1
     ))["sessions"]
-    if len(after) != 1 or not after[0]["open"]:
+    in_progress = [i for i, reading in enumerate(readings) if reading["open"]]
+    if len(in_progress) != 1:
+        raise RuntimeError(
+            f"Expected 1 reading in progress, but found {len(in_progress)}."
+        )
+    [position] = in_progress
+    new_start = started_on is not None and readings[position]["started"] != started_on
+    clear = clear and len(readings) > 1
+    if not new_start and not clear:
+        return False
+
+    forget(HOME, "currently-reading")
+    if clear:
+        await rewrite_readings(tab, position, {"started": started_on} if new_start else {})
+    else:
+        row = tab.locator(".ReviewForm .ReadingSessionRow").nth(position)
+        await fill_date(row, "started", started_on)
+        # Nothing to post in friends' feeds: this saves the date.
+        await post_review_form(tab, "", False, None, 0)
+
+    def saved(now):
+        current = [reading for reading in now if reading["open"]]
+        return (
+            len(current) == 1
+            and len(now) == (1 if clear else len(readings))
+            and (not new_start or current[0]["started"] == started_on)
+        )
+
+    after = (await read_readings_until(tab, book_id, saved))["sessions"]
+    if not saved(after):
         raise RuntimeError(
             "The readings are now: " + "; ".join(r["text"] for r in after) + "."
         )
-
+    return True

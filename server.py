@@ -16,7 +16,8 @@ python server.py finish <book_id> [rating] [review]
 (add --date=YYYY-MM-DD to rate or finish to set the finish date)
 python server.py dates <book_id> <finished YYYY-MM-DD> [started YYYY-MM-DD]
 python server.py shelve <book_id> to-read|currently-reading|read|did-not-finish <words>
-(add --old-dates=keep or --old-dates=clear to shelve when rereading a Read book)
+(with currently-reading, shelve can also take --started=YYYY-MM-DD, and
+--old-dates=clear to delete the dates of earlier readings)
 python server.py remove <book_id> <words>
 (<words> are what to search for to find the book, such as its title)
 
@@ -40,8 +41,8 @@ from goodreads.covers import (
     saved_title,
 )
 from goodreads.browser import (
-    MY_BOOKS_URL, GoodreadsNotResponding, browser_lock, browser_page, clear_old_readings, click_finished,
-    click_rating, fetch_home, fetch_reviews, find_current_book, load, load_book_page,
+    MY_BOOKS_URL, GoodreadsNotResponding, browser_lock, browser_page, click_finished,
+    click_rating, edit_current_reading, fetch_home, fetch_reviews, find_current_book, load, load_book_page,
     open_book, open_home, open_progress_form, open_search, post_review_form,
     read_page_data, read_readings_until, read_review_page,
     rewrite_readings, save_shelf,
@@ -531,7 +532,8 @@ async def set_reading_dates(
     and review stay. To change only the finish date of a book read once, rate_book also
     works.
 
-    The book must be on the Read shelf. If it isn't, move it there first with
+    The book must be on the Read shelf. To set only the start date of a book they are
+    still reading, use set_shelf with started_on. Otherwise, move it to Read first with
     set_shelf, or with finish_book if they are reading it. Get book_id from
     get_shelf("read"), matching the title the user gave.
 
@@ -550,8 +552,9 @@ async def set_reading_dates(
         title = before["title"]
         if before["shelf"].lower() != "read":
             raise RuntimeError(
-                f"{title} is on '{before['shelf']}', not Read. Move it to Read first. "
-                "Nothing was changed."
+                f"{title} is on '{before['shelf']}', not Read. Nothing was "
+                "changed. For the start date of a book on Currently Reading, use "
+                "set_shelf with started_on. Otherwise, move it to Read first."
             )
         readings = [reading["text"] for reading in before["sessions"]]
         if readings == [wanted]:
@@ -560,7 +563,9 @@ async def set_reading_dates(
         deleted = readings[:keep] + readings[keep + 1:]
         forget(HOME, "read")
         try:
-            await rewrite_readings(tab, keep, (started_on, finished_on))
+            await rewrite_readings(
+                tab, keep, {"started": started_on, "finished": finished_on}
+            )
             after = await read_readings_until(
                 tab, book_id, lambda now: [r["text"] for r in now] == [wanted]
             )
@@ -588,6 +593,7 @@ async def set_shelf(
     query: str,
     shelf: Literal["to-read", "currently-reading", "read", "did-not-finish"],
     old_dates: Literal["keep", "clear"] = "keep",
+    started_on: date | None = None,
 ) -> str:
     """Add a book to one of the user's Goodreads shelves, or move it to another.
 
@@ -604,34 +610,56 @@ async def set_shelf(
     are kept and a new reading is started. Set old_dates to "clear" only if the user
     wants those dates deleted, so this counts as their first read. The rating and
     review stay either way.
+
+    started_on (YYYY-MM-DD) is when they started reading, for "currently-reading" only.
+    Pass it if the user says when they started. Without it, Goodreads uses today. If they
+    are vague, use your best guess, and tell them the date that was set. For a book that's
+    already on Currently Reading, this changes its start date, and old_dates="clear"
+    deletes its earlier readings, without moving it.
     """
+    check_date(started_on, "start")
+    if started_on and shelf != "currently-reading":
+        raise RuntimeError(
+            "started_on is only for currently-reading. For a finished book, use "
+            "set_reading_dates. Nothing was changed."
+        )
     name = SHELF_NAMES[shelf]
 
     async with browser_lock, browser_page() as tab:
         book, area = await open_book(tab, book_id, query)
         before = book["my_shelf"].lower()
-        if before == name.lower():
-            return f"{describe(book)} is already on {name}. Nothing was changed."
+        stays = before == name.lower()
         reread = before == "read" and name == "Currently Reading"
-        await save_shelf(tab, area, book, book_id, name)
-        if reread and old_dates == "clear":
+        reading_now = stays and name == "Currently Reading"
+        clear = old_dates == "clear" and (reread or reading_now)
+        if stays and not started_on and not clear:
+            return f"{describe(book)} is already on {name}. Nothing was changed."
+        if not stays:
+            await save_shelf(tab, area, book, book_id, name)
+        if started_on or clear:
             try:
-                await clear_old_readings(tab, book_id)
+                changed = await edit_current_reading(tab, book_id, started_on, clear)
             except (PlaywrightError, RuntimeError) as error:
+                moved = "is on" if stays else "was moved to"
                 raise RuntimeError(
-                    f"{describe(book)} was moved to Currently Reading, but its old "
-                    f"dates may not have been cleared: {str(error).splitlines()[0]} "
-                    "Do not try again. Ask the user to check the book on Goodreads."
+                    f"{describe(book)} {moved} Currently Reading, but its dates may not "
+                    f"have been changed: {str(error).splitlines()[0]} Do not try again. "
+                    "Ask the user to check the book on Goodreads."
                 ) from None
-    done = f"Saved. {describe(book)}: {book['my_shelf'] or 'not on a shelf'} -> {name}"
+            if stays and not changed:
+                return f"{describe(book)} already has those dates. Nothing was changed."
+    done = f"Saved. {describe(book)}" + (
+        f" stays on {name}." if stays
+        else f": {book['my_shelf'] or 'not on a shelf'} -> {name}."
+    )
     if reread:
-        done += (
-            ". Its old reading dates were cleared, and a new reading was started. The "
-            "rating and review were kept." if old_dates == "clear" else
-            ". Its old reading dates were kept, and a new reading was started."
-        )
-    else:
-        done += "."
+        done += " A new reading was started, and the rating and review were kept."
+    if clear:
+        done += " Its old reading dates were cleared."
+    elif reread:
+        done += " Its old reading dates were kept."
+    if started_on:
+        done += f" Start date: {day_text(started_on)}."
     return done
 
 
@@ -795,13 +823,15 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["search"] and len(sys.argv) > 2:
         asyncio.run(try_tool(search_books, query=" ".join(sys.argv[2:])))
     elif sys.argv[1:2] == ["shelve"] and sys.argv[4:] and sys.argv[3] in SHELF_NAMES:
-        flags = [a for a in sys.argv[4:] if a.startswith("--old-dates=")]
+        flags = dict(a.split("=", 1) for a in sys.argv[4:] if re.match(r"--[a-z-]+=", a))
+        started = flags.get("--started")
         asyncio.run(try_tool(
             set_shelf,
             book_id=int(sys.argv[2]),
             shelf=sys.argv[3],
-            query=" ".join(a for a in sys.argv[4:] if a not in flags),
-            old_dates=flags[0].split("=", 1)[1] if flags else "keep",
+            query=" ".join(a for a in sys.argv[4:] if not re.match(r"--[a-z-]+=", a)),
+            old_dates=flags.get("--old-dates", "keep"),
+            started_on=date.fromisoformat(started) if started else None,
         ))
     elif sys.argv[1:2] == ["dates"] and 4 <= len(sys.argv) <= 5:
         asyncio.run(try_tool(

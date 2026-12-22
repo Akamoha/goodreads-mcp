@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest import mock
 
@@ -159,6 +160,74 @@ class SavedDataWhenBusyTest(unittest.IsolatedAsyncioTestCase):
         self.save(self.books, "book:1", {}, age=CACHE_SECONDS + 60)
         with self.assertRaises(BrowserBusy):
             await self.load_book()
+
+
+def reading(started, finished=None):
+    return {
+        "started": started, "finished": finished, "open": finished is None,
+        "text": f"{started} to {finished}",
+    }
+
+
+class EditCurrentReadingTest(unittest.IsolatedAsyncioTestCase):
+    """The form is faked, so these check which reading is changed, and how."""
+
+    OLD = reading(date(2025, 8, 5), date(2025, 8, 13))
+    TODAY = reading(date(2025, 12, 22))
+    WANTED = reading(date(2025, 12, 1))
+
+    async def edit(self, before, after, *arguments):
+        """Run it on a book whose readings go from before to after."""
+        self.fill_date = mock.AsyncMock()
+        self.rewrite_readings = mock.AsyncMock()
+        self.post_review_form = mock.AsyncMock()
+        self.tab = mock.MagicMock()
+        pages = [{"sessions": before}, {"sessions": after}]
+        with mock.patch.multiple(
+            browser,
+            read_readings_until=mock.AsyncMock(side_effect=pages),
+            fill_date=self.fill_date,
+            rewrite_readings=self.rewrite_readings,
+            post_review_form=self.post_review_form,
+            forget=mock.Mock(),
+        ):
+            return await browser.edit_current_reading(self.tab, 1, *arguments)
+
+    async def test_only_the_start_date(self):
+        start = date(2025, 12, 1)
+        changed = await self.edit(
+            [self.TODAY, self.OLD], [self.WANTED, self.OLD], start, False
+        )
+        self.assertTrue(changed)
+        self.assertEqual(self.fill_date.await_args.args[1:], ("started", start))
+        self.tab.locator.return_value.nth.assert_called_with(0)
+        self.post_review_form.assert_awaited_once()
+        self.rewrite_readings.assert_not_awaited()
+
+    async def test_the_start_date_and_clearing_in_one_save(self):
+        start = date(2025, 12, 1)
+        await self.edit([self.TODAY, self.OLD], [self.WANTED], start, True)
+        self.rewrite_readings.assert_awaited_once_with(self.tab, 0, {"started": start})
+        self.post_review_form.assert_not_awaited()
+
+    async def test_only_clearing(self):
+        await self.edit([self.TODAY, self.OLD], [self.TODAY], None, True)
+        self.rewrite_readings.assert_awaited_once_with(self.tab, 0, {})
+
+    async def test_nothing_to_change(self):
+        changed = await self.edit([self.WANTED], [], date(2025, 12, 1), True)
+        self.assertFalse(changed)
+        self.rewrite_readings.assert_not_awaited()
+        self.post_review_form.assert_not_awaited()
+
+    async def test_a_date_that_didnt_save(self):
+        with self.assertRaisesRegex(RuntimeError, "readings are now"):
+            await self.edit([self.TODAY], [self.TODAY], date(2025, 12, 1), False)
+
+    async def test_no_reading_in_progress(self):
+        with self.assertRaisesRegex(RuntimeError, "found 0"):
+            await self.edit([self.OLD], [], date(2025, 12, 1), False)
+        self.post_review_form.assert_not_awaited()
 
 
 if __name__ == "__main__":

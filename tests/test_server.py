@@ -5,6 +5,7 @@ import inspect
 import sys
 import unittest
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 from unittest import mock
 
@@ -53,7 +54,7 @@ class ChangesTest(unittest.IsolatedAsyncioTestCase):
             "sessions": [],
         }
         self.save_shelf = mock.AsyncMock()
-        self.clear_old_readings = mock.AsyncMock()
+        self.edit_current_reading = mock.AsyncMock(return_value=True)
         self.post_review_form = mock.AsyncMock()
         for name, value in [
             ("browser_lock", nothing()),
@@ -61,7 +62,7 @@ class ChangesTest(unittest.IsolatedAsyncioTestCase):
             ("open_book", mock.AsyncMock(side_effect=lambda *_: (self.book, None))),
             ("read_review_page", mock.AsyncMock(side_effect=lambda *_: dict(self.page))),
             ("save_shelf", self.save_shelf),
-            ("clear_old_readings", self.clear_old_readings),
+            ("edit_current_reading", self.edit_current_reading),
             ("post_review_form", self.post_review_form),
             ("forget", mock.Mock()),
         ]:
@@ -92,12 +93,57 @@ class ChangesTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_reread_keeps_the_old_dates_unless_told_to_clear_them(self):
         self.assertIn("were kept", await server.set_shelf(1, "dune", "currently-reading"))
-        self.clear_old_readings.assert_not_awaited()
+        self.edit_current_reading.assert_not_awaited()
 
-    async def test_a_reread_can_clear_the_old_dates(self):
-        result = await server.set_shelf(1, "dune", "currently-reading", old_dates="clear")
-        self.clear_old_readings.assert_awaited_once()
+    async def test_a_reread_can_clear_the_old_dates_and_set_the_start(self):
+        start = date(2025, 12, 1)
+        result = await server.set_shelf(
+            1, "dune", "currently-reading", old_dates="clear", started_on=start
+        )
+        self.save_shelf.assert_awaited_once()
+        self.edit_current_reading.assert_awaited_once_with(None, 1, start, True)
         self.assertIn("were cleared", result)
+        self.assertIn("01 December 2025", result)
+
+    async def test_a_new_book_can_have_a_start_date(self):
+        self.book["my_shelf"] = ""
+        start = date(2025, 12, 1)
+        result = await server.set_shelf(1, "dune", "currently-reading", started_on=start)
+        self.edit_current_reading.assert_awaited_once_with(None, 1, start, False)
+        self.assertIn("01 December 2025", result)
+
+    async def test_a_book_being_read_can_get_a_start_date_without_moving(self):
+        self.book["my_shelf"] = "Currently Reading"
+        result = await server.set_shelf(
+            1, "dune", "currently-reading", started_on=date(2025, 12, 1)
+        )
+        self.save_shelf.assert_not_awaited()
+        self.assertTrue(result.startswith("Saved."))
+        self.assertIn("01 December 2025", result)
+
+    async def test_a_book_being_read_that_already_has_that_start_date(self):
+        self.book["my_shelf"] = "Currently Reading"
+        self.edit_current_reading.return_value = False
+        result = await server.set_shelf(
+            1, "dune", "currently-reading", started_on=date(2025, 12, 1)
+        )
+        self.assertIn("Nothing was changed", result)
+
+    async def test_start_dates_that_are_refused(self):
+        for shelf, start in [
+            ("read", date(2025, 12, 1)),  # set_reading_dates does this.
+            ("currently-reading", date(2999, 1, 1)),
+        ]:
+            with self.subTest(shelf=shelf), self.assertRaises(RuntimeError):
+                await server.set_shelf(1, "dune", shelf, started_on=start)
+        self.save_shelf.assert_not_awaited()
+
+    async def test_a_failed_date_says_the_book_was_moved(self):
+        self.edit_current_reading.side_effect = RuntimeError("The dates are wrong.")
+        with self.assertRaisesRegex(RuntimeError, "was moved.*The dates are wrong"):
+            await server.set_shelf(
+                1, "dune", "currently-reading", started_on=date(2025, 12, 1)
+            )
 
     async def test_replacing_a_review_gives_back_the_old_one(self):
         async def post(tab, review, *_):

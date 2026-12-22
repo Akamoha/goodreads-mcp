@@ -15,6 +15,7 @@ ratings and reviews. You can say things like:
 - Which books did I give up on?
 - Which books have I read more than once?
 - I read Siddhartha from 1 to 20 March 2024 mark it as read.
+- I started Dune Messiah on 1 December. Move it to currently reading.
 - Add Solenoid by Cărtărescu to my want to read list.
 - How long is Dune Messiah, and did any of my friends like it?
 - What do readers dislike about Dune?
@@ -32,7 +33,7 @@ ratings and reviews. You can say things like:
 | `get_reviews` | Readers' reviews of a book, most popular first: 30 by default, up to 100, with spoilers marked |
 | `get_covers` | Up to 10 books' covers at a time, and 30 per chat, as pictures Claude can show you |
 | `set_reading_dates` | Makes a book on your Read shelf read once, with the dates you give |
-| `set_shelf` | Adds or moves a book to Want to Read, Currently Reading, Read or Did Not Finish. Moving a Read book to Currently Reading keeps its old dates, unless you want them cleared |
+| `set_shelf` | Adds or moves a book to Want to Read, Currently Reading, Read or Did Not Finish. Moving a Read book to Currently Reading keeps its old dates, unless you want them cleared. Can also set when you started a book you're reading |
 | `remove_from_shelves` | Removes a book completely, along with its rating, review and dates |
 
 It uses Playwright and Chrome to read the pages and fill in the forms.
@@ -73,7 +74,7 @@ python server.py book <book_id>
 python server.py reviews <book_id> [count]
 python server.py covers <book_id> [<book_id> ...]
 python server.py dates <book_id> <finished YYYY-MM-DD> [started YYYY-MM-DD]
-python server.py shelve <book_id> to-read|currently-reading|read|did-not-finish <words> [--old-dates=keep|clear]
+python server.py shelve <book_id> to-read|currently-reading|read|did-not-finish <words> [--old-dates=keep|clear] [--started=YYYY-MM-DD]
 python server.py remove <book_id> <words>
 ```
 
