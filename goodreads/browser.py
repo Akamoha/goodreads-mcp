@@ -192,15 +192,22 @@ async def fetch_home(page):
 
 async def load(*keys, refresh=False):
     """Return the saved entry for each key, fetching those that are missing or old."""
-    async with browser_lock:
-        cache = read_json(CACHE_FILE)
+    def to_fetch(cache):
         oldest = time.time() - CACHE_SECONDS
-        needed = [
+        return [
             key for key in keys
             if refresh or key not in cache or cache[key]["fetched_at"] < oldest
             # Older saved data may be incomplete, or lack newer columns.
             or cache[key].get("version") != CACHE_VERSION
         ]
+
+    # Saved data doesn't need Chrome, so don't wait for it.
+    cache = read_json(CACHE_FILE)
+    if not to_fetch(cache):
+        return [cache[key] for key in keys]
+    async with browser_lock:
+        cache = read_json(CACHE_FILE)  # Another call may have just fetched it.
+        needed = to_fetch(cache)
         if needed:
             async with browser_page() as page:
                 for key in needed:
@@ -238,7 +245,7 @@ async def open_search(tab, query):
 
 async def load_book_page(key, max_age, fetch, refresh, enough=lambda data: True):
     """Return the saved entry for key, or fetch it with fetch(tab) and save it."""
-    async with browser_lock:
+    def usable_entry():
         saved = read_json(BOOKS_CACHE_FILE).get(key)
         if (
             saved and not refresh
@@ -246,6 +253,14 @@ async def load_book_page(key, max_age, fetch, refresh, enough=lambda data: True)
             and saved["fetched_at"] > time.time() - max_age
             and enough(saved["data"])
         ):
+            return saved
+        return None
+
+    # Saved data doesn't need Chrome, so don't wait for it.
+    if saved := usable_entry():
+        return saved
+    async with browser_lock:
+        if saved := usable_entry():  # Another call may have just fetched it.
             return saved
         async with browser_page() as tab:
             data = await fetch(tab)

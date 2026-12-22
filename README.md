@@ -178,8 +178,9 @@ badge at the top shows whether the latest run passed.
 - Chrome opens off-screen while a tool is working, so you may see it in the taskbar.
   It isn't headless, because Goodreads returns an empty page to headless Chrome. To
   watch it work, run `python server.py window on`.
-- Only one chat or command can use Chrome at a time. The others wait up to a minute for
-  their turn, then say that Goodreads is busy.
+- Only one request can use Chrome at a time, across all chats and commands. The others
+  wait up to a minute for their turn, then say that Goodreads is busy. Saved data is
+  returned without waiting.
 - If Goodreads doesn't respond, a page is tried once more. If it still doesn't load,
   the tool says so and suggests trying again in a few minutes.
 - Data is saved for 4 hours, to avoid loading Goodreads more than needed. Book

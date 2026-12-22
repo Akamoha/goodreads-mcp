@@ -1,7 +1,10 @@
 """Offline tests for opening pages when Goodreads is slow. A fake page stands in for
 Chrome, so nothing is opened and Goodreads isn't contacted.
 """
+import json
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -12,6 +15,8 @@ from playwright.async_api import Error as PlaywrightError  # noqa: E402
 from playwright.async_api import TimeoutError as PlaywrightTimeout  # noqa: E402
 
 from goodreads import browser  # noqa: E402
+from goodreads.locking import BrowserBusy  # noqa: E402
+from goodreads.storage import CACHE_SECONDS, CACHE_VERSION  # noqa: E402
 
 URL = "https://www.goodreads.com/"
 
@@ -80,6 +85,80 @@ class GoToTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(AttributeError):
                 await browser.open_book(FakePage(), 123, "a book")
         open_page.assert_awaited_once()
+
+
+class BusyLock:
+    """Chrome is in use elsewhere, for longer than anyone waits."""
+
+    async def __aenter__(self):
+        raise BrowserBusy("Goodreads is busy.")
+
+    async def __aexit__(self, *error):
+        pass
+
+
+class SavedDataWhenBusyTest(unittest.IsolatedAsyncioTestCase):
+    """Saved data doesn't need Chrome, so it shouldn't wait for it."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.shelves = Path(folder.name) / "cache.json"
+        self.books = Path(folder.name) / "books.json"
+        for name, value in [
+            ("CACHE_FILE", self.shelves),
+            ("BOOKS_CACHE_FILE", self.books),
+            ("browser_lock", BusyLock()),
+        ]:
+            patcher = mock.patch.object(browser, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def save(self, file, key, data, age=0, version=CACHE_VERSION):
+        entry = {"fetched_at": time.time() - age, "data": data, "version": version}
+        file.write_text(json.dumps({key: entry}), encoding="utf-8")
+
+    async def load_book(self, **options):
+        fetch = mock.AsyncMock()
+        return await browser.load_book_page(
+            "book:1", CACHE_SECONDS, fetch, options.pop("refresh", False), **options
+        )
+
+    async def test_a_saved_shelf_is_returned(self):
+        self.save(self.shelves, "read", ["a book"])
+        [entry] = await browser.load("read")
+        self.assertEqual(entry["data"], ["a book"])
+
+    async def test_a_shelf_that_must_be_fetched_waits(self):
+        with self.assertRaises(BrowserBusy):  # Not saved.
+            await browser.load("read")
+        self.save(self.shelves, "read", [])
+        with self.assertRaises(BrowserBusy):
+            await browser.load("read", refresh=True)
+        with self.assertRaises(BrowserBusy):  # Only one of the two is saved.
+            await browser.load("read", "to-read")
+        self.save(self.shelves, "read", [], age=CACHE_SECONDS + 60)
+        with self.assertRaises(BrowserBusy):
+            await browser.load("read")
+        self.save(self.shelves, "read", [], version=CACHE_VERSION - 1)
+        with self.assertRaises(BrowserBusy):
+            await browser.load("read")
+
+    async def test_a_saved_book_is_returned(self):
+        self.save(self.books, "book:1", {"title": "A book"})
+        self.assertEqual((await self.load_book())["data"], {"title": "A book"})
+
+    async def test_a_book_that_must_be_fetched_waits(self):
+        with self.assertRaises(BrowserBusy):  # Not saved.
+            await self.load_book()
+        self.save(self.books, "book:1", {})
+        with self.assertRaises(BrowserBusy):
+            await self.load_book(refresh=True)
+        with self.assertRaises(BrowserBusy):
+            await self.load_book(enough=lambda data: False)
+        self.save(self.books, "book:1", {}, age=CACHE_SECONDS + 60)
+        with self.assertRaises(BrowserBusy):
+            await self.load_book()
 
 
 if __name__ == "__main__":
