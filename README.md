@@ -5,7 +5,8 @@
 
 A self-hosted [MCP](https://modelcontextprotocol.io) server that lets Claude and ChatGPT
 read and update your Goodreads account. Use it from Claude Code on your computer, or from
-the Claude and ChatGPT apps on the web or your phone. Apps connect with OAuth, on a sign-in page your own server hosts.
+the Claude and ChatGPT apps on the web or your phone. Apps connect with OAuth, on a sign-in
+page your own server hosts.
 
 Goodreads no longer gives out API keys, so this drives a real Chrome window, signed in as
 you, on your own computer. There's no hosted version: you run your own server, for your
@@ -26,16 +27,32 @@ own account.
 
 ## How it works
 
+`server.py` is a normal Python program that runs on your computer and controls Chrome. It
+doesn't need Claude Code. There are two ways to use it:
+
+**With the Claude or ChatGPT app, on the web or your phone.** You start the server in a
+terminal and leave it running:
+
 ```
-Claude Code ── starts server.py ───────────────────────────┐
-                                                           ├─ Chrome ── Goodreads
-Claude app ── Claude's servers ── tunnel ── server.py serve┘
-                                  (HTTPS)   (needs your sign-in)
+python server.py serve
 ```
 
-Everything from `server.py` onwards runs on your computer. Claude's servers make the
-requests for the phone app, so that route needs a public address, which a tunnel provides.
-ChatGPT works the same way, through its own servers.
+```
+Claude or ChatGPT app ── tunnel ── server.py ── Chrome ── Goodreads
+```
+
+These apps reach your computer over the internet, so this needs a public address, which a
+tunnel provides, and a secret key to keep other people out. [Setup](#setup) covers both.
+
+**With Claude Code, on the same computer.** You don't start anything. Once it's
+[connected](#2-connect-claude-code), Claude Code runs `server.py` in the background whenever
+you open a session. This needs no public address or key.
+
+```
+Claude Code ── server.py ── Chrome ── Goodreads
+```
+
+You can use either one, or both at once.
 
 ## Setup
 
@@ -195,7 +212,7 @@ deleted or replaced, where it can read them.
   `python server.py window on`.
 - Requests take turns with Chrome. One that waits more than a minute gives up and says so.
 - Shelves and reviews are saved for 4 hours, and book details for 7 days. Ask for the
-  latest data to skip that. Changes made through Claude refresh it by themselves.
+  latest data to skip that. Changes made through this server refresh it by themselves.
 - Covers are limited to 30 per chat in Claude Code, and 30 in any 4 hours with `serve`.
 - To switch Goodreads accounts, delete `~/.goodreads-mcp` and run `setup` again. That also
   deletes your key and address.
@@ -208,15 +225,15 @@ deleted or replaced, where it can read them.
 | "Goodreads is checking for automated use" | Wait a few minutes, and make fewer requests |
 | "Goodreads is in use by another request" | Another chat or command is using Chrome. Try again in a minute |
 | "There's no key yet" or "There's no public address yet" | Run `python server.py setup` |
-| Claude can't connect | Check that `serve` is running, then try the `curl` check above. A `401` there means the tunnel works, so check that `serve` was started with the same address |
+| Claude or ChatGPT can't connect | Check that `serve` is running, then try the `curl` check above. A `401` there means the tunnel works, so check that `serve` was started with the same address |
 | "Client ID ... not found" while connecting | Remove the connector and add it again. `serve` was restarted before you entered the key |
-| Claude asks you to connect again | Do so, and enter your key. This can happen if your computer was off for a long time |
+| An app asks you to connect again | Do so, and enter your key. This can happen if your computer was off for a long time |
 | The plugin doesn't start | Check that `python` runs and has the requirements, or use `claude mcp add` as shown above |
 | Changes to the code don't show | Start a new Claude Code session, or restart `serve` |
 
 ## Command line
 
-Every tool also works without Claude. Changes are made straight away. For the full list,
+Every tool also works from the command line. Changes are made straight away. For the full list,
 run `python server.py help`.
 
 ```
@@ -232,7 +249,7 @@ The book ID is the number in the book's Goodreads address.
 
 | File | What's in it |
 |---|---|
-| `server.py` | The tools Claude sees, and the commands |
+| `server.py` | The tools apps see, and the commands |
 | `goodreads/browser.py` | Driving Chrome: opening pages, reading them, clicking buttons |
 | `goodreads/parsing.py` | Turning page data into results, plus the scripts that read pages |
 | `goodreads/storage.py` | Saved data, settings and file locations |
