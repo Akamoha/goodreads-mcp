@@ -24,13 +24,17 @@ python server.py remove <book_id> <words>
 python server.py           run the MCP server (your MCP client does this)
 python server.py key       show the secret key that serve needs, or make the first one
 python server.py key new   replace the key, so the old one stops working
-python server.py serve     run it over HTTP instead, such as for the Claude mobile app
+python server.py serve [address]    run it over HTTP instead, such as for the Claude
+                                    mobile app, and let apps sign in at this public
+                                    https address (remembered for next time)
+python server.py apps               list the apps that signed in
+python server.py apps remove <number>   disconnect one
 """
 import asyncio
 import json
 import re
 import sys
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP, Image
@@ -57,9 +61,13 @@ from goodreads.parsing import (
     check_rating, check_review, clean, day_text, describe, pick_session,
     progress_numbers, read_book, to_csv,
 )
+from goodreads.signin import (
+    SignIn, connected_apps, disconnect, read_address, web_app,
+)
 from goodreads.storage import (
-    BOOK_SECONDS, BOOKS_CACHE_FILE, CACHE_FILE, CACHE_SECONDS, HOME, SHELF_URL_FILE,
-    change_setting, fetched_at, forget, save_to_cache,
+    BOOK_SECONDS, BOOKS_CACHE_FILE, CACHE_FILE, CACHE_SECONDS, HOME,
+    SETTINGS_FILE, SHELF_URL_FILE, change_setting, fetched_at, forget, read_json,
+    save_to_cache,
 )
 
 Shelf = Literal["currently-reading", "to-read", "read", "did-not-finish"]
@@ -730,37 +738,83 @@ def prepare_to_serve():
     # Each request stands alone, so chats carry on after the server is restarted.
     mcp.settings.stateless_http = True
     # This checks which address a request was sent to, to keep web pages out of servers
-    # with no sign-in. It would refuse the public address, and the key does that job.
+    # with no sign-in. It would refuse the public address, and signing in does that job.
     mcp.settings.transport_security = TransportSecuritySettings(
         enable_dns_rebinding_protection=False
     )
 
 
-def serve():
+def saved_address():
+    return read_json(SETTINGS_FILE).get("address")
+
+
+def serve(address=None):
     import uvicorn  # Comes with mcp. Only this command needs it.
 
     key = saved_key()
     if not key:
         sys.exit("There's no key yet. Run 'python server.py key' first.")
+    if address:
+        address = read_address(address)
+        if not address:
+            sys.exit(
+                "That address won't work. It should look like "
+                "https://your-pc.your-network.ts.net"
+            )
+        change_setting("address", address)
+    else:
+        address = saved_address()
     prepare_to_serve()
-    print(
-        f"Serving at http://{SERVE_HOST}:{SERVE_PORT}{mcp.settings.streamable_http_path}. "
-        "Press Ctrl+C to stop.\nRequests need the key from 'python server.py key'."
-    )
-    uvicorn.run(
-        RequireKey(mcp.streamable_http_app(), key), host=SERVE_HOST, port=SERVE_PORT
-    )
+    app = mcp.streamable_http_app()
+    if address:
+        app = web_app(app, SignIn(address), lambda app: mcp.session_manager.run())
+        print(f"Apps can connect to {address}/mcp and sign in with OAuth.")
+    else:
+        app = RequireKey(app, key)
+        print(
+            "Requests need the key as a header. To let apps sign in instead, add your "
+            "public address:\npython server.py serve https://your-pc.your-network.ts.net"
+        )
+    print(f"Serving at http://{SERVE_HOST}:{SERVE_PORT}. Press Ctrl+C to stop.")
+    uvicorn.run(app, host=SERVE_HOST, port=SERVE_PORT)
 
 
 def show_key(new):
     key = None if new else saved_key()
     if not key:
         key = make_key()
-        print("This is a new key. If 'python server.py serve' is running, restart it.")
+        print(
+            "This is a new key. Apps that used an older one are disconnected. If "
+            "'python server.py serve'\nis running, restart it."
+        )
     print(
-        f"\n{key}\n\nAnyone who has it can change your Goodreads account, so keep it "
-        "private. Requests\nneed the header 'Authorization' with 'Bearer ', then the key."
+        f"\n{key}\n\nEnter it on the sign-in page when you connect an app. Anyone who has "
+        "it can change your\nGoodreads account, so keep it private."
     )
+
+
+def show_apps():
+    address = saved_address()
+    apps = connected_apps(address) if address else []
+    if not apps:
+        print("No apps have signed in.")
+    for number, app in enumerate(apps, 1):
+        connected, used = (
+            datetime.fromtimestamp(app[when]).strftime("%Y-%m-%d %H:%M")
+            for when in ("connected", "used")
+        )
+        print(f"{number}. {app['name']} ({app['place']}), connected {connected}, "
+              f"last used about {used}")
+
+
+def remove_app(number):
+    address = saved_address()
+    apps = connected_apps(address) if address else []
+    if not 1 <= number <= len(apps):
+        sys.exit("There's no app with that number. 'python server.py apps' lists them.")
+    app = apps[number - 1]
+    disconnect(app["id"])
+    print(f"Disconnected {app['name']} ({app['place']}).")
 
 
 async def try_tool(tool, **arguments):
@@ -887,8 +941,12 @@ if __name__ == "__main__":
         asyncio.run(try_covers([int(book_id) for book_id in sys.argv[2:]]))
     elif sys.argv[1:] in (["key"], ["key", "new"]):
         show_key(new=sys.argv[2:] == ["new"])
-    elif sys.argv[1:] == ["serve"]:
-        serve()
+    elif sys.argv[1:2] == ["serve"] and len(sys.argv) <= 3:
+        serve(*sys.argv[2:])
+    elif sys.argv[1:] == ["apps"]:
+        show_apps()
+    elif sys.argv[1:3] == ["apps", "remove"] and sys.argv[3:] and sys.argv[3].isdecimal():
+        remove_app(int(sys.argv[3]))
     elif len(sys.argv) > 1 and sys.argv[1] != "test":
         sys.exit(__doc__)
     elif sys.argv[1:2] == ["test"]:

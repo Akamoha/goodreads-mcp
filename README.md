@@ -5,7 +5,7 @@
 
 A self-hosted [MCP](https://modelcontextprotocol.io) server that lets Claude read and
 update your Goodreads account. Use it from Claude Code on your computer, or from the
-Claude app on your phone.
+Claude app on your phone. Apps connect with OAuth, on a sign-in page your own server hosts.
 
 Goodreads no longer gives out API keys, so this drives a real Chrome window, signed in as
 you, on your own computer. There's no hosted version: you run your own server, for your
@@ -30,7 +30,7 @@ own account.
 Claude Code ── starts server.py ───────────────────────────┐
                                                            ├─ Chrome ── Goodreads
 Claude app ── Claude's servers ── tunnel ── server.py serve┘
-                                  (HTTPS)   (needs your secret key)
+                                  (HTTPS)   (needs your sign-in)
 ```
 
 Everything from `server.py` onwards runs on your computer. Claude's servers make the
@@ -89,15 +89,8 @@ This uses [Tailscale Funnel](https://tailscale.com/kb/1223/funnel), which is ava
 the free plan and gives you an address without buying a domain. Any tunnel that forwards
 public HTTPS on port 443 to `127.0.0.1:8765` should also work.
 
-**a. Make a secret key and start the server.** Leave it running.
-
-```
-python server.py key
-python server.py serve
-```
-
-**b. Give it a public address.** [Install Tailscale](https://tailscale.com/download) and
-sign in. Then run this in another terminal, and approve what it asks:
+**a. Give your computer a public address.** [Install Tailscale](https://tailscale.com/download) and
+sign in. Then run this, and approve what it asks:
 
 ```
 tailscale funnel --bg 8765
@@ -106,8 +99,16 @@ tailscale funnel --bg 8765
 It shows your address, such as `https://your-pc.your-network.ts.net`. On macOS, you may
 need to [set up the `tailscale` command](https://tailscale.com/kb/1080/cli) first.
 
-**c. Check it.** This should answer `401` and "The key is missing or wrong", which means
-the server can be reached and refuses strangers. In Windows PowerShell, type `curl.exe`
+**b. Make a secret key, and start the server with that address.** Leave it running. The
+address is remembered, so later `python server.py serve` is enough.
+
+```
+python server.py key
+python server.py serve https://your-pc.your-network.ts.net
+```
+
+**c. Check it.** In another terminal, this should answer `401`, which means the server can
+be reached and refuses strangers. In Windows PowerShell, type `curl.exe`
 instead of `curl`.
 
 ```
@@ -115,27 +116,34 @@ curl -i https://your-pc.your-network.ts.net/mcp
 ```
 
 **d. Add it to Claude.** In a browser, open
-[Connectors](https://claude.ai/customize/connectors) and add a custom connector:
-
-| Setting | Value |
-|---|---|
-| URL | `https://your-pc.your-network.ts.net/mcp` |
-| Sign-in | Anything but OAuth |
-| Request header | Name `Authorization`, value `Bearer <your key>` |
+[Connectors](https://claude.ai/customize/connectors) and add a custom connector with the
+URL `https://your-pc.your-network.ts.net/mcp`. Leave the other settings as they are, and
+connect. Your own server's sign-in page opens: enter the key from step b.
 
 **e. Use it.** In the phone app, open a chat, tap **+**, then **Connectors**, and turn it on.
 
 Your computer must be on, awake and online, with `serve` running. After a restart, the
-tunnel comes back by itself, but you need to start `serve` again.
+tunnel comes back by itself, but you need to start `serve` again. Apps stay connected.
+
+`python server.py apps` lists the connected apps, and `python server.py apps remove 1`
+disconnects the first.
 
 To take it offline, stop `serve` and run `tailscale funnel reset`, which removes all your
 Funnel addresses.
 
+### ChatGPT
+
+The server also accepts ChatGPT's OAuth sign-in, but this hasn't been tried yet. ChatGPT
+only allows custom MCP servers on some plans. Add the same URL there and choose OAuth.
+
 ## Security
 
 - **Treat the key like a password.** Anyone who has it can read and change your Goodreads
-  account. If it leaks, run `python server.py key new` and restart `serve`. Claude can't
-  edit a saved header, so remove the connector and add it again.
+  account. You only enter it on your own server's page, so check the address first, and
+  never enter it from a link someone sent you: they could get access. If it leaks, run `python server.py key new` and restart `serve`. That disconnects every app.
+- **Apps get their own tokens, not the key.** Only Claude, ChatGPT and apps on the device
+  you sign in from can receive them. They're renewed while in use, and expire after 90
+  days without use.
 - **The server doesn't ask before making changes.** Claude's own tool permissions decide
   that. Consider setting `remove_from_shelves` to "Needs approval".
 - **Reviews are written by strangers**, and could contain instructions meant for Claude.
@@ -184,7 +192,9 @@ deleted or replaced, where it can read them.
 | "Goodreads is checking for automated use" | Wait a few minutes, and make fewer requests |
 | "Goodreads is in use by another request" | Another chat or command is using Chrome. Try again in a minute |
 | "There's no key yet" | Run `python server.py key` |
-| Claude can't connect | Check that `serve` is running, then try the `curl` check above. A `401` there means the tunnel works, so check the header in Claude |
+| Claude can't connect | Check that `serve` is running, then try the `curl` check above. A `401` there means the tunnel works, so check that `serve` was started with the same address |
+| "Client ID ... not found" while connecting | Remove the connector and add it again. `serve` was restarted before you entered the key |
+| Claude asks you to connect again | Do so, and enter your key. This can happen if your computer was off for a long time |
 | The plugin doesn't start | Check that `python` runs and has the requirements, or use `claude mcp add` as shown above |
 | Changes to the code don't show | Start a new Claude Code session, or restart `serve` |
 
@@ -212,6 +222,7 @@ The book ID is the number in the book's Goodreads address.
 | `goodreads/storage.py` | Saved data, settings and file locations |
 | `goodreads/locking.py` | Taking turns with Chrome |
 | `goodreads/access.py` | The secret key |
+| `goodreads/signin.py` | OAuth: the sign-in page, and the tokens apps get |
 | `goodreads/covers.py` | Downloading covers |
 | `tests/` | Offline tests, with made-up data |
 

@@ -30,13 +30,14 @@ class BrowserBusy(RuntimeError):
     """Chrome was in use for too long. Trying another book or page won't help."""
 
 
-def lock_file():
-    """Lock the file and return it, or return None if another copy has it locked.
+def lock_file(path=None):
+    """Lock the file (Chrome's by default) and return it, or return None if another copy has it locked.
 
     The system unlocks it if this copy stops or crashes, so it can't stay locked.
     """
-    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
-    file = os.open(LOCK_FILE, os.O_RDWR | os.O_CREAT)
+    path = path or LOCK_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    file = os.open(path, os.O_RDWR | os.O_CREAT)
     try:
         if sys.platform == "win32":
             msvcrt.locking(file, msvcrt.LK_NBLCK, 1)

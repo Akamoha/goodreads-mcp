@@ -2,6 +2,7 @@
 
 The serve command can be given a public address, so the key is what keeps other people
 out of the user's account. The plugin runs inside Claude Code and doesn't need it.
+RequireKey is for serving without a known address. Otherwise signin.py does this job.
 """
 import hmac
 import secrets
@@ -45,7 +46,7 @@ class RequireKey:
         if scope["type"] == "lifespan" or self.has_key(scope):
             await self.app(scope, receive, send)
         elif scope["type"] == "http":
-            # Doesn't mention OAuth, which could make Claude try to sign in that way.
+            # Doesn't mention OAuth, since signing in needs the server's address.
             response = PlainTextResponse("The key is missing or wrong.", status_code=401)
             await response(scope, receive, send)
         else:

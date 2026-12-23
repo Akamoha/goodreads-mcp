@@ -32,6 +32,11 @@ SETTINGS_FILE = PROFILE_DIR / "settings.json"
 # What requests to the serve command must include. The key command makes it.
 KEY_FILE = PROFILE_DIR / "serve_key.txt"
 
+# The apps that signed in to the serve command. Holds fingerprints of their tokens, not
+# the tokens themselves.
+SIGNINS_FILE = PROFILE_DIR / "signins.json"
+SIGNINS_LOCK = PROFILE_DIR / "signins.lock"
+
 # Locked while Chrome is in use, so other copies of the server wait their turn.
 LOCK_FILE = PROFILE_DIR / "browser.lock"
 

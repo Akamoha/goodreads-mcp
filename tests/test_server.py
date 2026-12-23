@@ -204,8 +204,9 @@ class ServeTest(unittest.IsolatedAsyncioTestCase):
         ]:
             self.addCleanup(setattr, thing, name, getattr(thing, name))
 
-    def serve(self, key):
+    def serve(self, key, address=None):
         with mock.patch.object(server, "saved_key", return_value=key), \
+                mock.patch.object(server, "saved_address", return_value=address), \
                 mock.patch("uvicorn.run") as run, mock.patch("builtins.print"):
             try:
                 server.serve()
@@ -223,11 +224,27 @@ class ServeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.serve("a-key").kwargs["host"], "127.0.0.1")
 
     async def test_requests_without_the_key_are_refused(self):
-        app = self.serve("a-key").args[0]
-        send = mock.AsyncMock()
-        scope = {"type": "http", "method": "POST", "path": "/mcp", "headers": []}
-        await app(scope, mock.AsyncMock(), send)
-        self.assertEqual(send.await_args_list[0].args[0]["status"], 401)
+        for address in (None, "https://my-pc.example.ts.net"):
+            with self.subTest(address=address):
+                app = self.serve("a-key", address).args[0]
+                send = mock.AsyncMock()
+                scope = {"type": "http", "method": "POST", "path": "/mcp", "headers": [],
+                         "query_string": b"", "root_path": ""}
+                await app(scope, mock.AsyncMock(), send)
+                start = send.await_args_list[0].args[0]
+                self.assertEqual(start["status"], 401)
+                # Only a server that knows its address can say how to sign in.
+                self.assertEqual(
+                    b"www-authenticate" in dict(start["headers"]), address is not None
+                )
+
+    def test_a_bad_address_is_refused_and_not_saved(self):
+        with mock.patch.object(server, "saved_key", return_value="a-key"), \
+                mock.patch.object(server, "change_setting") as change, \
+                mock.patch("uvicorn.run") as run, self.assertRaises(SystemExit):
+            server.serve("http://my-pc.example.ts.net")
+        change.assert_not_called()
+        run.assert_not_called()
 
     def test_chats_carry_on_after_a_restart(self):
         self.serve("a-key")
@@ -236,6 +253,21 @@ class ServeTest(unittest.IsolatedAsyncioTestCase):
     def test_covers_are_limited_over_time_instead_of_per_chat(self):
         self.serve("a-key")
         self.assertEqual(server.cover_allowance.seconds, SERVE_COVER_SECONDS)
+
+
+class RemoveAppTest(unittest.TestCase):
+    def test_it_removes_the_app_with_that_number(self):
+        apps = [{"id": i, "name": i, "place": "claude.ai"} for i in ("first", "second")]
+        with mock.patch.object(server, "saved_address", return_value="https://a.example"), \
+                mock.patch.object(server, "connected_apps", return_value=apps), \
+                mock.patch.object(server, "disconnect") as disconnect, \
+                mock.patch("builtins.print"):
+            server.remove_app(2)
+            disconnect.assert_called_once_with("second")
+            for number in (0, 3):
+                with self.subTest(number=number), self.assertRaises(SystemExit):
+                    server.remove_app(number)
+            disconnect.assert_called_once()
 
 
 if __name__ == "__main__":
