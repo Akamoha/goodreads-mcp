@@ -44,6 +44,7 @@ You need:
 - Google Chrome
 - A desktop session. Goodreads gives headless Chrome an empty page, so a server without a
   screen won't work.
+- [Tailscale](https://tailscale.com/download), only for the phone app
 
 It's used on Windows. The offline tests also run on Linux, but using it on Linux or macOS
 is untested.
@@ -56,6 +57,9 @@ cd goodreads-mcp
 python -m pip install -r requirements.txt
 python server.py setup
 ```
+
+The third command installs the Python packages, including Playwright, which controls Chrome.
+You don't need to run `playwright install`, because it uses the Chrome you already have.
 
 `setup` does the following, and skips what's already done if you run it again:
 
