@@ -192,9 +192,9 @@ class SignInTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.works(tokens.json()["access_token"]))
         self.assertEqual([a["name"] for a in signin.connected_apps(ADDRESS)], ["Claude"])
 
-    async def test_the_key_still_works_as_a_header(self):
-        self.assertTrue(await self.works(self.key))
-        for wrong in ("", "wrong", self.key + "x", self.key[:-1]):
+    async def test_only_tokens_reach_the_tools_not_the_key(self):
+        await self.connect()
+        for wrong in (self.key, "", "wrong"):
             with self.subTest(wrong=wrong):
                 self.assertFalse(await self.works(wrong))
 
@@ -410,9 +410,7 @@ class SignInTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_new_key_disconnects_everything(self):
         client_id, tokens = await self.connect()
         code = await self.get_code(client_id)  # Approved, but not finished.
-        old_key = self.key
         access.make_key()
-        self.assertFalse(await self.works(old_key))
         self.assertFalse(await self.works(tokens["access_token"]))
         for response in (
             await self.renew(client_id, tokens["refresh_token"]),

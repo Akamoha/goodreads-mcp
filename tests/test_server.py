@@ -204,7 +204,7 @@ class ServeTest(unittest.IsolatedAsyncioTestCase):
         ]:
             self.addCleanup(setattr, thing, name, getattr(thing, name))
 
-    def serve(self, key, address=None):
+    def serve(self, key, address="https://my-pc.example.ts.net"):
         with mock.patch.object(server, "saved_key", return_value=key), \
                 mock.patch.object(server, "saved_address", return_value=address), \
                 mock.patch("uvicorn.run") as run, mock.patch("builtins.print"):
@@ -217,26 +217,27 @@ class ServeTest(unittest.IsolatedAsyncioTestCase):
     def test_it_wont_start_without_a_key(self):
         with self.assertRaises(SystemExit) as caught:
             self.serve(None)
-        self.assertIn("server.py key", str(caught.exception))
+        self.assertIn("server.py setup", str(caught.exception))
+        self.assertEqual(self.run_calls, [])
+
+    def test_it_wont_start_without_an_address(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.serve("a-key", None)
+        self.assertIn("server.py setup", str(caught.exception))
         self.assertEqual(self.run_calls, [])
 
     def test_it_listens_only_on_this_computer(self):
         self.assertEqual(self.serve("a-key").kwargs["host"], "127.0.0.1")
 
-    async def test_requests_without_the_key_are_refused(self):
-        for address in (None, "https://my-pc.example.ts.net"):
-            with self.subTest(address=address):
-                app = self.serve("a-key", address).args[0]
-                send = mock.AsyncMock()
-                scope = {"type": "http", "method": "POST", "path": "/mcp", "headers": [],
-                         "query_string": b"", "root_path": ""}
-                await app(scope, mock.AsyncMock(), send)
-                start = send.await_args_list[0].args[0]
-                self.assertEqual(start["status"], 401)
-                # Only a server that knows its address can say how to sign in.
-                self.assertEqual(
-                    b"www-authenticate" in dict(start["headers"]), address is not None
-                )
+    async def test_requests_without_a_sign_in_are_refused_and_told_how(self):
+        app = self.serve("a-key").args[0]
+        send = mock.AsyncMock()
+        scope = {"type": "http", "method": "POST", "path": "/mcp", "headers": [],
+                 "query_string": b"", "root_path": ""}
+        await app(scope, mock.AsyncMock(), send)
+        start = send.await_args_list[0].args[0]
+        self.assertEqual(start["status"], 401)
+        self.assertIn(b"www-authenticate", dict(start["headers"]))
 
     def test_a_bad_address_is_refused_and_not_saved(self):
         with mock.patch.object(server, "saved_key", return_value="a-key"), \

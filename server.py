@@ -44,7 +44,7 @@ from mcp.types import ToolAnnotations
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
-from goodreads.access import RequireKey, make_key, saved_key
+from goodreads.access import make_key, saved_key
 from goodreads.covers import (
     SERVE_COVER_SECONDS, CoverAllowance, download_cover, remember_title, saved_cover,
     saved_title,
@@ -752,9 +752,8 @@ def saved_address():
 def serve(address=None):
     import uvicorn  # Comes with mcp. Only this command needs it.
 
-    key = saved_key()
-    if not key:
-        sys.exit("There's no key yet. Run 'python server.py key' first.")
+    if not saved_key():
+        sys.exit("There's no key yet. Run 'python server.py setup' first.")
     if address:
         address = read_address(address)
         if not address:
@@ -765,17 +764,14 @@ def serve(address=None):
         change_setting("address", address)
     else:
         address = saved_address()
+    if not address:
+        sys.exit("There's no public address yet. Run 'python server.py setup' first.")
     prepare_to_serve()
-    app = mcp.streamable_http_app()
-    if address:
-        app = web_app(app, SignIn(address), lambda app: mcp.session_manager.run())
-        print(f"Apps can connect to {address}/mcp and sign in with OAuth.")
-    else:
-        app = RequireKey(app, key)
-        print(
-            "Requests need the key as a header. To let apps sign in instead, add your "
-            "public address:\npython server.py serve https://your-pc.your-network.ts.net"
-        )
+    app = web_app(
+        mcp.streamable_http_app(), SignIn(address),
+        lambda app: mcp.session_manager.run(),
+    )
+    print(f"Apps can connect to {address}/mcp and sign in with OAuth.")
     print(f"Serving at http://{SERVE_HOST}:{SERVE_PORT}. Press Ctrl+C to stop.")
     uvicorn.run(app, host=SERVE_HOST, port=SERVE_PORT)
 

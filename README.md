@@ -207,7 +207,7 @@ deleted or replaced, where it can read them.
 | "Could not read ... may need to run login" | Run `python server.py login` again. If that doesn't help, Goodreads may have changed its page |
 | "Goodreads is checking for automated use" | Wait a few minutes, and make fewer requests |
 | "Goodreads is in use by another request" | Another chat or command is using Chrome. Try again in a minute |
-| "There's no key yet" | Run `python server.py key` |
+| "There's no key yet" or "There's no public address yet" | Run `python server.py setup` |
 | Claude can't connect | Check that `serve` is running, then try the `curl` check above. A `401` there means the tunnel works, so check that `serve` was started with the same address |
 | "Client ID ... not found" while connecting | Remove the connector and add it again. `serve` was restarted before you entered the key |
 | Claude asks you to connect again | Do so, and enter your key. This can happen if your computer was off for a long time |

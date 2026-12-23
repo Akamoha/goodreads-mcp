@@ -359,11 +359,6 @@ class SignIn:
     # Using the tools.
 
     async def verify_token(self, token):
-        # The key itself also works, for apps set up with it as a header.
-        if is_key(token):
-            return AccessToken(
-                token=token, client_id="key", scopes=[], resource=self.resource
-            )
         saved = fingerprint(token)
         with saved_apps() as apps:
             for app_id, app in apps.items():
