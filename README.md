@@ -3,9 +3,9 @@
 [![Tests](https://github.com/Akamoha/goodreads-mcp/actions/workflows/tests.yml/badge.svg)](https://github.com/Akamoha/goodreads-mcp/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A self-hosted [MCP](https://modelcontextprotocol.io) server that lets Claude read and
-update your Goodreads account. Use it from Claude Code on your computer, or from the
-Claude app on your phone. Apps connect with OAuth, on a sign-in page your own server hosts.
+A self-hosted [MCP](https://modelcontextprotocol.io) server that lets Claude and ChatGPT
+read and update your Goodreads account. Use it from Claude Code on your computer, or from
+the Claude and ChatGPT apps on the web or your phone. Apps connect with OAuth, on a sign-in page your own server hosts.
 
 Goodreads no longer gives out API keys, so this drives a real Chrome window, signed in as
 you, on your own computer. There's no hosted version: you run your own server, for your
@@ -35,6 +35,7 @@ Claude app ── Claude's servers ── tunnel ── server.py serve┘
 
 Everything from `server.py` onwards runs on your computer. Claude's servers make the
 requests for the phone app, so that route needs a public address, which a tunnel provides.
+ChatGPT works the same way, through its own servers.
 
 ## Setup
 
@@ -44,7 +45,7 @@ You need:
 - Google Chrome
 - A desktop session. Goodreads gives headless Chrome an empty page, so a server without a
   screen won't work.
-- [Tailscale](https://tailscale.com/download), only for the phone app
+- [Tailscale](https://tailscale.com/download), only for the phone and web apps
 
 It's used on Windows. The offline tests also run on Linux, but using it on Linux or macOS
 is untested.
@@ -64,15 +65,15 @@ You don't need to run `playwright install`, because it uses the Chrome you alrea
 `setup` does the following, and skips what's already done if you run it again:
 
 1. Opens Chrome for you to sign in to Goodreads, then closes it.
-2. Asks for a public address, which only the phone app needs. Press Enter to skip it, or
-   see [step 3](#3-connect-the-claude-app-on-your-phone) for how to get one.
+2. Asks for a public address, which only the phone and web apps need. Press Enter to skip
+   it, or see [step 3](#3-connect-the-claude-app-on-your-phone) for how to get one.
 3. With an address, makes your secret key, shows it, and starts the server.
 
 To check that it can read your shelves, run `python server.py test`. If your system has
 `python3` instead of `python`, use that throughout.
 
-Next, connect [Claude Code](#2-connect-claude-code), [the phone app](#3-connect-the-claude-app-on-your-phone)
-or both.
+Next, connect [Claude Code](#2-connect-claude-code), [the Claude phone app](#3-connect-the-claude-app-on-your-phone),
+[ChatGPT](#4-connect-chatgpt), or any of them together.
 
 ### 2. Connect Claude Code
 
@@ -142,10 +143,14 @@ disconnects the first.
 To take it offline, stop `serve` and run `tailscale funnel reset`, which removes all your
 Funnel addresses.
 
-### ChatGPT
+### 4. Connect ChatGPT
 
-The server also accepts ChatGPT's OAuth sign-in, but this hasn't been tried yet. ChatGPT
-only allows custom MCP servers on some plans. Add the same URL there and choose OAuth.
+Do steps 3a to 3c first, if you haven't already. Then, in ChatGPT on the web, add a custom
+MCP server with the same URL, `https://your-pc.your-network.ts.net/mcp`. Your server's
+sign-in page opens: enter the key. After that, it also works in the ChatGPT phone app.
+
+This was tested on the ChatGPT Go plan in December 2026. Other plans may not allow custom
+MCP servers.
 
 ## Security
 
@@ -155,10 +160,10 @@ only allows custom MCP servers on some plans. Add the same URL there and choose 
 - **Apps get their own tokens, not the key.** Only Claude, ChatGPT and apps on the device
   you sign in from can receive them. They're renewed while in use, and expire after 90
   days without use.
-- **The server doesn't ask before making changes.** Claude's own tool permissions decide
-  that. Consider setting `remove_from_shelves` to "Needs approval".
-- **Reviews are written by strangers**, and could contain instructions meant for Claude.
-  Results are labelled so Claude doesn't follow them, and hidden characters are removed.
+- **The server doesn't ask before making changes.** The app's own tool permissions
+  decide that. In Claude, consider setting `remove_from_shelves` to "Needs approval".
+- **Reviews are written by strangers**, and could contain instructions meant for the AI.
+  Results are labelled so it doesn't follow them, and hidden characters are removed.
   That lowers the risk, but can't rule it out.
 - **Keep `~/.goodreads-mcp` private.** It holds your Goodreads sign-in, key, settings and
   saved data. Nothing personal is stored in the repo.
