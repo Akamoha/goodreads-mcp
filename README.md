@@ -27,29 +27,25 @@ own account.
 
 ## How it works
 
-`server.py` is a normal Python program that runs on your computer and controls Chrome. It
+The server is a normal Python program that runs on your computer and controls Chrome. It
 doesn't need Claude Code. There are two ways to use it:
 
-**With the Claude or ChatGPT app, on the web or your phone.** You start the server in a
-terminal and leave it running. On Windows, it can also run in the background:
+**With the Claude or ChatGPT app, on the web or your phone.** The server keeps running on
+your computer, in the background on Windows or in a terminal, and the apps connect to it:
 
 ```
-python server.py serve
-```
-
-```
-Claude or ChatGPT app ── tunnel ── server.py ── Chrome ── Goodreads
+Claude or ChatGPT app ── tunnel ── goodreads-mcp ── Chrome ── Goodreads
 ```
 
 These apps reach your computer over the internet, so this needs a public address, which a
 tunnel provides, and a secret key to keep other people out. [Setup](#setup) covers both.
 
 **With Claude Code, on the same computer.** You don't start anything. Once it's
-[connected](#2-connect-claude-code), Claude Code runs `server.py` in the background whenever
-you open a session. This needs no public address or key.
+[connected](#connect-claude-code), Claude Code runs its own copy of the server whenever you
+open a session. This needs no public address or key.
 
 ```
-Claude Code ── server.py ── Chrome ── Goodreads
+Claude Code ── goodreads-mcp ── Chrome ── Goodreads
 ```
 
 You can use either one, or both at once.
@@ -58,131 +54,136 @@ You can use either one, or both at once.
 
 You need:
 
-- Python 3.10 or later, unless you install with uv
 - Google Chrome
 - A desktop session. Goodreads gives headless Chrome an empty page, so a server without a
   screen won't work.
-- [Tailscale](https://tailscale.com/download), only for the phone and web apps
+- [Tailscale](https://tailscale.com/download), only for the phone and web apps. Install it
+  and sign in before you start.
 
-It's used on Windows. The offline tests also run on Linux, but using it on Linux or macOS
-is untested.
+You don't need Python or Git. It's used on Windows. The offline tests also run on Linux, but
+using it on Linux or macOS is untested.
 
-### 1. Install and run setup
+### 1. Install uv
 
-**With [uv](https://docs.astral.sh/uv/)**, which also gets Python if you don't have it. On
-Windows, install uv with the first command, then open a new terminal for the others:
+[uv](https://docs.astral.sh/uv/) installs Python programs, and gets Python itself if you
+don't have it. On Windows, open PowerShell and run:
 
 ```
 winget install --id=astral-sh.uv -e
+```
+
+For other systems, see [uv's instructions](https://docs.astral.sh/uv/getting-started/installation/).
+Then **close the terminal and open a new one**, so it can find uv.
+
+### 2. Install the server
+
+```
 uv tool install https://github.com/Akamoha/goodreads-mcp/archive/refs/heads/main.zip
+```
+
+This adds the `goodreads-mcp` command. If uv warns that its folder isn't on your PATH, run
+`uv tool update-shell`, then open a new terminal again.
+
+### 3. Run setup
+
+```
 goodreads-mcp setup
 ```
 
-If `goodreads-mcp` isn't found, run `uv tool update-shell` and open a new terminal.
-
-**Or from a clone**, if you want to change the code:
-
-```
-git clone https://github.com/Akamoha/goodreads-mcp.git
-cd goodreads-mcp
-python -m pip install -r requirements.txt
-python server.py setup
-```
-
-Both install Playwright, which controls Chrome. You don't need to run `playwright install`,
-because it uses the Chrome you already have.
-
-The rest of this README writes commands as `python server.py ...`. If you used uv, type
-`goodreads-mcp ...` instead, such as `goodreads-mcp serve`.
-
-`setup` skips what's already done if you run it again:
+It goes through these steps. You can stop at any point and run it again, and it skips what's
+already done:
 
 1. Opens Chrome for you to sign in to Goodreads, then closes it.
 2. Offers to set up a public address, which only the phone and web apps need. If you say no,
    setup ends here.
-3. Makes your secret key and shows it. `python server.py key` shows it again.
+3. Makes your secret key and shows it. You'll enter it when you connect an app.
 4. Starts the server. On Windows, it can run in the background and start whenever you sign
    in, so you don't need to keep a terminal open.
 5. Checks the address, and shows the URL to give to apps.
 
-To check that it can read your shelves, run `python server.py test`.
+To check that it can read your shelves, run `goodreads-mcp test`.
 
 **The public address** comes from [Tailscale Funnel](https://tailscale.com/kb/1223/funnel),
-which is available on the free plan and doesn't need a domain.
-[Install Tailscale](https://tailscale.com/download) and sign in, and setup does the rest. If
-Tailscale shows a link, open it and approve Funnel. On macOS, you may need to
-[set up the `tailscale` command](https://tailscale.com/kb/1080/cli) first. Another tunnel
-should also work if it forwards public HTTPS on port 443 to `127.0.0.1:8765`: paste its
-address when setup asks.
+which is available on the free plan and doesn't need a domain. Once you've signed in to
+Tailscale, setup does the rest. If Tailscale shows a link, open it and approve Funnel. On
+macOS, you may need to [set up the `tailscale` command](https://tailscale.com/kb/1080/cli)
+first. Another tunnel should also work if it forwards public HTTPS on port 443 to
+`127.0.0.1:8765`: paste its address when setup asks.
 
-**For the phone and web apps**, your computer must be on, awake and online, with the server
-running:
+### 4. Connect your apps
 
-| Command | What it does |
-|---|---|
-| `python server.py background on` | Starts the server without a terminal, now and whenever you sign in to Windows. Also restarts it |
-| `python server.py background off` | Stops it, and no longer starts it at sign-in |
-| `python server.py serve` | Runs it in this terminal instead, until you press Ctrl+C |
-| `python server.py apps` | Lists the connected apps |
-| `python server.py apps remove 1` | Disconnects the first |
+Connect any of these, or all of them.
 
-To take it offline for good, also run `tailscale funnel reset`, which removes all your Funnel
-addresses.
+#### Connect Claude Code
 
-Next, connect [Claude Code](#2-connect-claude-code), [the Claude app](#3-connect-the-claude-app),
-[ChatGPT](#4-connect-chatgpt), or any of them together.
-
-### 2. Connect Claude Code
-
-This doesn't need a public address, and Claude Code starts the server itself. If you
-installed with uv:
+This doesn't need a public address, and Claude Code starts the server itself:
 
 ```
 claude mcp add --scope user goodreads -- goodreads-mcp
 ```
 
-From a clone, install it as a plugin, using the full path:
-
-```
-claude plugin marketplace add /path/to/goodreads-mcp
-claude plugin install goodreads@goodreads-mcp
-```
-
-The plugin runs `python`, so that command must exist and have the requirements installed.
-If you use `python3` or a virtual environment, add the server directly instead:
-
-```
-claude mcp add --scope user goodreads -- /path/to/python /path/to/goodreads-mcp/server.py
-```
-
 Start a new session and ask what you're currently reading.
 
-### 3. Connect the Claude app
+#### Connect the Claude app
 
 This needs the public address from setup, and the server running.
 
 In a browser, open [Connectors](https://claude.ai/customize/connectors) and add a custom
 connector with the URL setup showed, such as `https://your-pc.your-network.ts.net/mcp`. Leave
 the other settings as they are, and connect. Your own server's sign-in page opens: enter your
-key.
+key. `goodreads-mcp key` shows it again.
 
 In the phone app, open a chat, tap **+**, then **Connectors**, and turn it on.
 
-### 4. Connect ChatGPT
+#### Connect ChatGPT
 
 This also needs the public address from setup, and the server running.
 
 In ChatGPT on the web, add a custom MCP server with the URL setup showed, such as
-`https://your-pc.your-network.ts.net/mcp`. Your server's sign-in page opens: enter your key. After that, it also works in the ChatGPT phone app.
+`https://your-pc.your-network.ts.net/mcp`. Your server's sign-in page opens: enter your key.
+After that, it also works in the ChatGPT phone app.
 
 This was tested on the ChatGPT Go plan in December 2026. Other plans may not allow custom
 MCP servers.
+
+## Running it
+
+For the phone and web apps, your computer must be on, awake and online, with the server
+running. Claude Code doesn't need any of this.
+
+| Command | What it does |
+|---|---|
+| `goodreads-mcp background on` | Starts the server without a terminal, now and whenever you sign in to Windows. Also restarts it |
+| `goodreads-mcp background off` | Stops it, and no longer starts it at sign-in |
+| `goodreads-mcp serve` | Runs it in this terminal instead, until you press Ctrl+C |
+| `goodreads-mcp apps` | Lists the connected apps |
+| `goodreads-mcp apps remove 1` | Disconnects the first |
+
+**To update,** stop the server, install the latest version over the old one, and start it
+again. Close Claude Code first if you connected it, since it may be using the old files:
+
+```
+goodreads-mcp background off
+uv tool install --reinstall https://github.com/Akamoha/goodreads-mcp/archive/refs/heads/main.zip
+goodreads-mcp background on
+```
+
+**To remove it,** run these, then delete the `.goodreads-mcp` folder in your user folder,
+which holds your Goodreads sign-in and key. The second command removes all your Tailscale
+Funnel addresses, so skip it if you use Funnel for something else:
+
+```
+goodreads-mcp background off
+tailscale funnel reset
+uv tool uninstall goodreads-mcp
+```
 
 ## Security
 
 - **Treat the key like a password.** Anyone who has it can read and change your Goodreads
   account. You only enter it on your own server's page, so check the address first, and
-  never enter it from a link someone sent you: they could get access. If it leaks, run `python server.py key new`. That disconnects every app.
+  never enter it from a link someone sent you: they could get access. If it leaks, run
+  `goodreads-mcp key new`. That disconnects every app.
 - **Apps get their own tokens, not the key.** Only Claude, ChatGPT and apps on the device
   you sign in from can receive them. They're renewed while in use, and expire after 90
   days without use.
@@ -218,7 +219,7 @@ deleted or replaced, where it can read them.
 
 - Most requests take 5 to 15 seconds, mostly waiting for Goodreads.
 - Chrome opens off-screen, so it may appear in your taskbar. To watch it, run
-  `python server.py window on`.
+  `goodreads-mcp window on`.
 - Requests take turns with Chrome. One that waits more than a minute gives up and says so.
 - Shelves and reviews are saved for 4 hours, and book details for 7 days. Ask for the
   latest data to skip that. Changes made through this server refresh it by themselves.
@@ -230,34 +231,60 @@ deleted or replaced, where it can read them.
 
 | Problem | What to do |
 |---|---|
-| "Could not read ... may need to run login" | Run `python server.py login` again. If that doesn't help, Goodreads may have changed its page |
+| "Could not read ... may need to run login" | Run `goodreads-mcp login` again. If that doesn't help, Goodreads may have changed its page |
 | "Goodreads is checking for automated use" | Wait a few minutes, and make fewer requests |
 | "Goodreads is in use by another request" | Another chat or command is using Chrome. Try again in a minute |
-| "There's no key yet" or "There's no public address yet" | Run `python server.py setup` |
-| Claude or ChatGPT can't connect | Run `python server.py setup` again. It starts the server if it isn't running, and checks that the address reaches it |
+| "There's no key yet" or "There's no public address yet" | Run `goodreads-mcp setup` |
+| Claude or ChatGPT can't connect | Run `goodreads-mcp setup` again. It starts the server if it isn't running, and checks that the address reaches it |
 | The background server doesn't start | Look in `~/.goodreads-mcp/serve.log` |
-| "Port 8765 is in use" | The server is probably running already. On Windows, `python server.py background off` stops it |
+| "Port 8765 is in use" | The server is probably running already. On Windows, `goodreads-mcp background off` stops it |
 | "Client ID ... not found" while connecting | Remove the connector and add it again. `serve` was restarted before you entered the key |
 | An app asks you to connect again | Do so, and enter your key. This can happen if your computer was off for a long time |
-| The plugin doesn't start | Check that `python` runs and has the requirements, or use `claude mcp add` as shown above |
-| Changes to the code don't show | Start a new Claude Code session, or restart the server |
-| Updating to a new version | From a clone, run `git pull` and restart the server. With uv, run `goodreads-mcp background off`, repeat the `uv tool install` command with `--reinstall` added, then `goodreads-mcp background on` |
+| `goodreads-mcp` or `uv` isn't found | Open a new terminal. If that doesn't help, run `uv tool update-shell` and open another |
 
 ## Command line
 
 Every tool also works from the command line. Changes are made straight away. For the full list,
-run `python server.py help`.
+run `goodreads-mcp help`.
 
 ```
-python server.py shelf currently-reading
-python server.py search dune messiah
-python server.py update <book_id> <page>
-python server.py rate <book_id> 4.5
+goodreads-mcp shelf currently-reading
+goodreads-mcp search dune messiah
+goodreads-mcp update <book_id> <page>
+goodreads-mcp rate <book_id> 4.5
 ```
 
 The book ID is the number in the book's Goodreads address.
 
 ## Development
+
+To change the code, run it from a clone instead. This needs Git and Python 3.10 or later:
+
+```
+git clone https://github.com/Akamoha/goodreads-mcp.git
+cd goodreads-mcp
+python -m pip install -r requirements.txt
+python server.py setup
+```
+
+Every `goodreads-mcp` command works as `python server.py`, such as `python server.py serve`.
+You don't need to run `playwright install`, because it uses the Chrome you already have.
+
+To use the clone in Claude Code, install it as a plugin, with the full path:
+
+```
+claude plugin marketplace add /path/to/goodreads-mcp
+claude plugin install goodreads@goodreads-mcp
+```
+
+The plugin runs `python`, so that command must exist and have the requirements installed. If
+you use `python3` or a virtual environment, add the server directly:
+
+```
+claude mcp add --scope user goodreads -- /path/to/python /path/to/goodreads-mcp/server.py
+```
+
+After changing the code, start a new Claude Code session, or restart the server.
 
 | File | What's in it |
 |---|---|
@@ -273,6 +300,8 @@ The book ID is the number in the book's Goodreads address.
 | `goodreads/covers.py` | Downloading covers |
 | `pyproject.toml` | Lets uv and pip install this as the `goodreads-mcp` command |
 | `tests/` | Offline tests, with made-up data |
+
+To run the tests:
 
 ```
 python -m unittest discover tests
