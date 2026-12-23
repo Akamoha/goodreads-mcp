@@ -2,6 +2,7 @@
 
 [![Tests](https://github.com/Akamoha/goodreads-mcp/actions/workflows/tests.yml/badge.svg)](https://github.com/Akamoha/goodreads-mcp/actions/workflows/tests.yml)
 [![Release](https://img.shields.io/github/v/release/Akamoha/goodreads-mcp)](https://github.com/Akamoha/goodreads-mcp/releases/latest)
+[![goodreads-mcp MCP server](https://glama.ai/mcp/servers/Akamoha/goodreads-mcp/badges/score.svg)](https://glama.ai/mcp/servers/Akamoha/goodreads-mcp)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A self-hosted [MCP](https://modelcontextprotocol.io) server that lets Claude and ChatGPT
