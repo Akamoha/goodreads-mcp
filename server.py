@@ -1,5 +1,6 @@
 """Goodreads MCP server.
 
+python server.py setup     set everything up, step by step. Safe to run again
 python server.py login     sign in to Goodreads once, in a visible browser
 python server.py test      fetch everything fresh and print a summary, without MCP
 python server.py window on|off             show Chrome while it works (default off)
@@ -779,6 +780,55 @@ def serve(address=None):
     uvicorn.run(app, host=SERVE_HOST, port=SERVE_PORT)
 
 
+def ask_address():
+    """Ask for the server's public address. Returns None if the user has none."""
+    saved = saved_address()
+    print(
+        "\nTo use this from the Claude app on your phone, it needs a public address.\n"
+        "With Tailscale installed and signed in, run this in another terminal to get one:\n"
+        "\n    tailscale funnel --bg 8765\n"
+    )
+    if saved:
+        question = f"Paste the address, or press Enter to keep {saved}: "
+    else:
+        question = "Paste the address, or press Enter if you only use Claude Code: "
+    while True:
+        try:
+            given = input(question).strip()
+        except (KeyboardInterrupt, EOFError):
+            sys.exit("\nStopped. Run setup again to carry on.")
+        if not given:
+            return saved
+        if address := read_address(given):
+            return address
+        print("That won't work. It should look like https://your-pc.your-network.ts.net")
+
+
+def setup():
+    """Do whatever is left of signing in, making a key and starting the server."""
+    if SHELF_URL_FILE.exists():
+        print("You've already signed in to Goodreads. If that stopped working, run "
+              "'python server.py login'.")
+    else:
+        run_login()
+    address = ask_address()
+    if not address:
+        print("\nReady for Claude Code. The README shows how to connect it. To add your "
+              "phone later, run setup again.")
+        return
+    if saved_key():
+        print("\nYou already have a key. 'python server.py key' shows it.")
+    else:
+        show_key(new=False)
+    print(
+        "\nTo connect Claude, open https://claude.ai/customize/connectors in a browser, "
+        f"add a custom\nconnector with the URL {address}/mcp, and enter your key on the "
+        "page that opens.\nKeep this running while you use it. Next time, "
+        "'python server.py serve' is enough.\n"
+    )
+    serve(address)
+
+
 def show_key(new):
     key = None if new else saved_key()
     if not key:
@@ -875,15 +925,21 @@ async def login():
     )
     CACHE_FILE.unlink(missing_ok=True)  # It may belong to another account.
     BOOKS_CACHE_FILE.unlink(missing_ok=True)
-    print("Done. Run 'python server.py test' to check it.")
+    print("Signed in to Goodreads. To check it, run 'python server.py test'.")
+
+
+def run_login():
+    try:
+        asyncio.run(login())
+    except BrowserBusy as error:
+        sys.exit(f"FAILED: {error}")
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["login"]:
-        try:
-            asyncio.run(login())
-        except BrowserBusy as error:
-            sys.exit(f"FAILED: {error}")
+    if sys.argv[1:] == ["setup"]:
+        setup()
+    elif sys.argv[1:] == ["login"]:
+        run_login()
     elif sys.argv[1:2] == ["update"] and len(sys.argv) == 4:
         asyncio.run(try_tool(
             update_progress, book_id=int(sys.argv[2]), page=int(sys.argv[3])

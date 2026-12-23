@@ -255,6 +255,54 @@ class ServeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(server.cover_allowance.seconds, SERVE_COVER_SECONDS)
 
 
+class SetupTest(unittest.TestCase):
+    """The setup command's choices. No sign-in, key or web server is real."""
+
+    def setup_with(self, answers, signed_in=True, key="a-key", address=None):
+        shelf_file = mock.Mock()
+        shelf_file.exists.return_value = signed_in
+        self.steps = mock.Mock()
+        with mock.patch.object(server, "SHELF_URL_FILE", shelf_file), \
+                mock.patch.object(server, "saved_key", return_value=key), \
+                mock.patch.object(server, "saved_address", return_value=address), \
+                mock.patch.object(server, "run_login", self.steps.login), \
+                mock.patch.object(server, "show_key", self.steps.show_key), \
+                mock.patch.object(server, "serve", self.steps.serve), \
+                mock.patch("builtins.input", side_effect=answers), \
+                mock.patch("builtins.print"):
+            server.setup()
+        return self.steps.mock_calls
+
+    def test_the_first_time_does_every_step_in_order(self):
+        steps = self.setup_with(["https://a.example"], signed_in=False, key=None)
+        self.assertEqual(steps, [
+            mock.call.login(),
+            mock.call.show_key(new=False),
+            mock.call.serve("https://a.example"),
+        ])
+
+    def test_running_it_again_keeps_the_sign_in_key_and_address(self):
+        steps = self.setup_with([""], address="https://a.example")
+        self.assertEqual(steps, [mock.call.serve("https://a.example")])
+
+    def test_a_new_address_replaces_the_saved_one(self):
+        steps = self.setup_with(["https://b.example/mcp"], address="https://a.example")
+        self.assertEqual(steps, [mock.call.serve("https://b.example")])
+
+    def test_without_an_address_there_is_no_key_or_server(self):
+        self.assertEqual(self.setup_with([""], key=None), [])
+
+    def test_it_asks_again_after_a_bad_address(self):
+        steps = self.setup_with(["http://a.example", "https://a.example"])
+        self.assertEqual(steps, [mock.call.serve("https://a.example")])
+
+    def test_stopping_at_the_question_starts_nothing(self):
+        for stop in (KeyboardInterrupt, EOFError):
+            with self.subTest(stop=stop), self.assertRaises(SystemExit):
+                self.setup_with(stop, key=None)
+            self.assertEqual(self.steps.mock_calls, [])
+
+
 class RemoveAppTest(unittest.TestCase):
     def test_it_removes_the_app_with_that_number(self):
         apps = [{"id": i, "name": i, "place": "claude.ai"} for i in ("first", "second")]

@@ -48,19 +48,24 @@ You need:
 It's used on Windows. The offline tests also run on Linux, but using it on Linux or macOS
 is untested.
 
-### 1. Install and sign in
+### 1. Install and run setup
 
 ```
 git clone https://github.com/Akamoha/goodreads-mcp.git
 cd goodreads-mcp
 python -m pip install -r requirements.txt
-python server.py login
-python server.py test
+python server.py setup
 ```
 
-`login` opens Chrome for you to sign in to Goodreads, then closes it. `test` prints part of
-your shelves, to show that it works. If your system has `python3` instead of `python`, use
-that throughout.
+`setup` does the following, and skips what's already done if you run it again:
+
+1. Opens Chrome for you to sign in to Goodreads, then closes it.
+2. Asks for a public address, which only the phone app needs. Press Enter to skip it, or
+   see [step 3](#3-connect-the-claude-app-on-your-phone) for how to get one.
+3. With an address, makes your secret key, shows it, and starts the server.
+
+To check that it can read your shelves, run `python server.py test`. If your system has
+`python3` instead of `python`, use that throughout.
 
 Next, connect [Claude Code](#2-connect-claude-code), [the phone app](#3-connect-the-claude-app-on-your-phone)
 or both.
@@ -99,13 +104,15 @@ tailscale funnel --bg 8765
 It shows your address, such as `https://your-pc.your-network.ts.net`. On macOS, you may
 need to [set up the `tailscale` command](https://tailscale.com/kb/1080/cli) first.
 
-**b. Make a secret key, and start the server with that address.** Leave it running. The
-address is remembered, so later `python server.py serve` is enough.
+**b. Start the server.** Run setup, or go back to it if it's still waiting, and paste the
+address. It shows your secret key, then starts the server. Leave it running.
 
 ```
-python server.py key
-python server.py serve https://your-pc.your-network.ts.net
+python server.py setup
 ```
+
+The address and key are remembered, so later `python server.py serve` is enough. To see the
+key again, run `python server.py key`.
 
 **c. Check it.** In another terminal, this should answer `401`, which means the server can
 be reached and refuses strangers. In Windows PowerShell, type `curl.exe`
@@ -181,8 +188,8 @@ deleted or replaced, where it can read them.
 - Shelves and reviews are saved for 4 hours, and book details for 7 days. Ask for the
   latest data to skip that. Changes made through Claude refresh it by themselves.
 - Covers are limited to 30 per chat in Claude Code, and 30 in any 4 hours with `serve`.
-- To switch Goodreads accounts, delete `~/.goodreads-mcp` and run `login` again. That also
-  deletes your key.
+- To switch Goodreads accounts, delete `~/.goodreads-mcp` and run `setup` again. That also
+  deletes your key and address.
 
 ## Troubleshooting
 
