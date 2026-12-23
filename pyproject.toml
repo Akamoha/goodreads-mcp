@@ -1,0 +1,28 @@
+# Lets uv or pip install this as the goodreads-mcp command. Running server.py from a clone
+# doesn't need it.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "goodreads-mcp"
+version = "0.1.0"  # The same as in .claude-plugin/plugin.json.
+description = "A self-hosted MCP server that lets Claude and ChatGPT read and update your Goodreads account"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dynamic = ["dependencies"]
+
+[project.urls]
+Homepage = "https://github.com/Akamoha/goodreads-mcp"
+
+[project.scripts]
+goodreads-mcp = "server:main"
+
+[tool.setuptools]
+py-modules = ["server"]
+packages = ["goodreads"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }

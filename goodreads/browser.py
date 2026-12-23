@@ -3,15 +3,19 @@ import asyncio
 import html
 import json
 import math
+import os
 import re
+import sys
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from urllib.parse import urlencode
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 from playwright.async_api import async_playwright
 
+from goodreads import COMMAND
 from goodreads.locking import BrowserLock
 from goodreads.parsing import (
     FIRST_REVIEW_JS, HOME_JS, HOME_URL, REVIEWS_JS, REVIEWS_MAX, SEARCH_JS,
@@ -36,6 +40,24 @@ STARTING_UP = 1_500  # Milliseconds.
 
 # Chrome can't open the same profile twice, so calls take turns, in every chat.
 browser_lock = BrowserLock()
+
+
+def chrome_installed():
+    """Whether Chrome is in one of the places where Playwright looks for it."""
+    if sys.platform == "win32":
+        folders = [
+            os.environ.get(name)
+            for name in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)")
+        ]
+        places = [
+            Path(folder, "Google", "Chrome", "Application", "chrome.exe")
+            for folder in folders if folder
+        ]
+    elif sys.platform == "darwin":
+        places = [Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")]
+    else:
+        places = [Path("/opt/google/chrome/chrome")]
+    return any(place.exists() for place in places)
 
 
 def open_browser(p, show_window):
@@ -63,7 +85,7 @@ async def browser_page(show_window=False):
 
 def shelf_address(shelf, page_number=1):
     if not SHELF_URL_FILE.exists():
-        raise RuntimeError("Not set up yet. The user must run 'python server.py login'.")
+        raise RuntimeError(f"Not set up yet. The user must run '{COMMAND} login'.")
     user_id = re.search(r"/list/(\d+)", SHELF_URL_FILE.read_text(encoding="utf-8"))[1]
     query = {"shelf": shelf, "per_page": BOOKS_PER_PAGE, "page": page_number}
     return f"{MY_BOOKS_URL}/{user_id}?{urlencode(query)}"
@@ -114,7 +136,7 @@ async def open_page(page, url, ready):
         await save_unreadable_page(page)
         raise RuntimeError(
             f"Could not read {page.url}. The user may need to run "
-            "'python server.py login', or the page layout has changed. "
+            f"'{COMMAND} login', or the page layout has changed. "
             f"The page was saved to {DEBUG_HTML}."
         ) from None
 

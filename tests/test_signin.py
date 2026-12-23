@@ -16,7 +16,7 @@ from starlette.responses import PlainTextResponse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from goodreads import access, signin  # noqa: E402
+from goodreads import access, background, signin  # noqa: E402
 
 ADDRESS = "https://my-pc.example.ts.net"
 CLAUDE = "https://claude.ai/api/mcp/auth_callback"
@@ -176,6 +176,17 @@ class SignInTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(server["code_challenge_methods_supported"], ["S256"])
         self.assertIn("none", server["token_endpoint_auth_methods_supported"])
         self.assertEqual(server["registration_endpoint"], ADDRESS + "/register")
+
+    async def test_setup_can_recognise_this_server(self):
+        """What background.served_address relies on, to tell it from other programs."""
+        reply = (await self.web.get("/.well-known/oauth-protected-resource/mcp")).json()
+        with mock.patch.object(background.httpx, "get") as get:
+            get.return_value.json.return_value = reply
+            self.assertEqual(background.served_address(), ADDRESS)
+            for other in ({}, [], None, {**reply, "resource_name": "Something else"}):
+                with self.subTest(other=other):
+                    get.return_value.json.return_value = other
+                    self.assertIsNone(background.served_address())
 
     async def test_signing_in(self):
         client_id = (await self.register()).json()["client_id"]

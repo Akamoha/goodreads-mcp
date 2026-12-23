@@ -39,6 +39,7 @@ from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.responses import HTMLResponse, RedirectResponse
 from starlette.routing import Route, request_response
 
+from goodreads import COMMAND
 from goodreads.access import saved_key
 from goodreads.locking import lock_file, unlock_file
 from goodreads.parsing import clean
@@ -432,7 +433,7 @@ def key_page(page, client, uri, wrong=False):
         f"{error if wrong else ''}"
         '<button name="action" value="connect">Connect</button>'
         '<button name="action" value="cancel" formnovalidate>Cancel</button></form>'
-        "<p><small>To see the key, run <code>python server.py key</code> on the computer "
+        f"<p><small>To see the key, run <code>{COMMAND} key</code> on the computer "
         "that runs this server.</small></p>",
         403 if wrong else 200,
     )

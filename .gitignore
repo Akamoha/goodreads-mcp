@@ -7,3 +7,8 @@ __pycache__/
 .goodreads-mcp/
 shelf_url.txt
 debug.html
+
+# Made by building the package.
+build/
+dist/
+*.egg-info/

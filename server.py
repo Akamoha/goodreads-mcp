@@ -25,9 +25,12 @@ python server.py remove <book_id> <words>
 python server.py           run the MCP server (your MCP client does this)
 python server.py key       show the secret key that serve needs, or make the first one
 python server.py key new   replace the key, so the old one stops working
-python server.py serve [address]    run it over HTTP instead, such as for the Claude
-                                    mobile app, and let apps sign in at this public
+python server.py serve [address]    run it over HTTP instead, for apps on other devices,
+                                    and let them sign in at this public
                                     https address (remembered for next time)
+python server.py background on      run serve without a terminal, now and whenever you
+                                    sign in to Windows. Also restarts it
+python server.py background off     stop it, and don't start it at sign-in
 python server.py apps               list the apps that signed in
 python server.py apps remove <number>   disconnect one
 """
@@ -35,6 +38,7 @@ import asyncio
 import json
 import re
 import sys
+import threading
 from datetime import date, datetime
 from typing import Literal
 
@@ -44,13 +48,16 @@ from mcp.types import ToolAnnotations
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
+from goodreads import COMMAND, background, tunnel
 from goodreads.access import make_key, saved_key
+from goodreads.background import SERVE_HOST, SERVE_PORT
 from goodreads.covers import (
     SERVE_COVER_SECONDS, CoverAllowance, download_cover, remember_title, saved_cover,
     saved_title,
 )
 from goodreads.browser import (
-    MY_BOOKS_URL, GoodreadsNotResponding, browser_lock, browser_page, click_finished,
+    MY_BOOKS_URL, GoodreadsNotResponding, browser_lock, browser_page, chrome_installed,
+    click_finished,
     click_rating, edit_current_reading, fetch_home, fetch_reviews, find_current_book, load, load_book_page,
     open_book, open_home, open_progress_form, open_search, post_review_form,
     read_page_data, read_readings_until, read_review_page,
@@ -66,8 +73,8 @@ from goodreads.signin import (
     SignIn, connected_apps, disconnect, read_address, web_app,
 )
 from goodreads.storage import (
-    BOOK_SECONDS, BOOKS_CACHE_FILE, CACHE_FILE, CACHE_SECONDS, HOME,
-    SETTINGS_FILE, SHELF_URL_FILE, change_setting, fetched_at, forget, read_json,
+    BOOK_SECONDS, BOOKS_CACHE_FILE, CACHE_FILE, CACHE_SECONDS, HOME, SERVE_LOG,
+    SETTINGS_FILE, SHELF_URL_FILE, STOP_FILE, change_setting, fetched_at, forget, read_json,
     save_to_cache,
 )
 
@@ -726,12 +733,6 @@ async def remove_from_shelves(book_id: int, query: str) -> str:
     return f"Removed. {describe(book)} was on {shelf}.{deleted}"
 
 
-# Only this computer can connect. A tunnel such as Tailscale Funnel runs on it too, and
-# is what gives the server a public address.
-SERVE_HOST = "127.0.0.1"
-SERVE_PORT = 8765
-
-
 def prepare_to_serve():
     """Set up the server for HTTP, where one copy of it handles every chat."""
     global cover_allowance
@@ -749,11 +750,11 @@ def saved_address():
     return read_json(SETTINGS_FILE).get("address")
 
 
-def serve(address=None):
+def serve(address=None, access_log=True):
     import uvicorn  # Comes with mcp. Only this command needs it.
 
     if not saved_key():
-        sys.exit("There's no key yet. Run 'python server.py setup' first.")
+        sys.exit(f"There's no key yet. Run '{COMMAND} setup' first.")
     if address:
         address = read_address(address)
         if not address:
@@ -765,64 +766,205 @@ def serve(address=None):
     else:
         address = saved_address()
     if not address:
-        sys.exit("There's no public address yet. Run 'python server.py setup' first.")
+        sys.exit(f"There's no public address yet. Run '{COMMAND} setup' first.")
+    if background.port_taken():
+        sys.exit(
+            f"Port {SERVE_PORT} is in use, so the server may already be running."
+            + (f" '{COMMAND} background off' stops it." if background.available() else "")
+        )
     prepare_to_serve()
     app = web_app(
         mcp.streamable_http_app(), SignIn(address),
         lambda app: mcp.session_manager.run(),
     )
+    web_server = uvicorn.Server(uvicorn.Config(
+        app, host=SERVE_HOST, port=SERVE_PORT, access_log=access_log,
+        timeout_graceful_shutdown=background.FINISH_SECONDS,
+    ))
+    STOP_FILE.unlink(missing_ok=True)
+    threading.Thread(
+        target=background.stop_when_asked, args=(web_server,), daemon=True
+    ).start()
     print(f"Apps can connect to {address}/mcp and sign in with OAuth.")
     print(f"Serving at http://{SERVE_HOST}:{SERVE_PORT}. Press Ctrl+C to stop.")
-    uvicorn.run(app, host=SERVE_HOST, port=SERVE_PORT)
+    try:
+        web_server.run()
+    except KeyboardInterrupt:
+        pass
+    if not web_server.started:
+        sys.exit("The server couldn't start.")
 
 
-def ask_address():
-    """Ask for the server's public address. Returns None if the user has none."""
-    saved = saved_address()
-    print(
-        "\nTo use this from the Claude app on your phone, it needs a public address.\n"
-        "With Tailscale installed and signed in, run this in another terminal to get one:\n"
-        "\n    tailscale funnel --bg 8765\n"
-    )
-    if saved:
-        question = f"Paste the address, or press Enter to keep {saved}: "
-    else:
-        question = "Paste the address, or press Enter if you only use Claude Code: "
+def start_in_background(address):
+    """Start it now, in place of any copy that's running, and at each sign-in."""
+    if background.port_taken():
+        if not background.served_address():
+            sys.exit(f"Another program is using port {SERVE_PORT}, so this can't start.")
+        print("Stopping the server that's running...")
+        if not background.stop():
+            sys.exit("It didn't stop. Press Ctrl+C in the terminal it runs in, then "
+                     "run this again.")
+    print("Starting the server...")
+    if not background.start(address):
+        sys.exit(f"The server didn't start. {SERVE_LOG} may say why.")
+    background.start_at_sign_in(True)
+    print("It's running in the background, and starts whenever you sign in to Windows.\n"
+          f"'{COMMAND} background off' stops that.")
+
+
+def background_on():
+    if not background.available():
+        sys.exit(f"This only works on Windows. Use '{COMMAND} serve' instead.")
+    address = saved_address()
+    if not (saved_key() and address):
+        sys.exit(f"Run '{COMMAND} setup' first.")
+    start_in_background(address)
+
+
+def background_off():
+    if not background.available():
+        sys.exit("This only works on Windows. Press Ctrl+C where the server runs.")
+    background.start_at_sign_in(False)
+    if background.served_address() and not background.stop():
+        sys.exit("It won't start at sign-in any more, but it's still running. Press Ctrl+C "
+                 "in the terminal it runs in.")
+    print("The server is stopped, and won't start when you sign in.")
+
+
+def yes(question):
     while True:
-        try:
-            given = input(question).strip()
-        except (KeyboardInterrupt, EOFError):
-            sys.exit("\nStopped. Run setup again to carry on.")
-        if not given:
+        answer = input(f"\n{question} [Y/n] ").strip().lower()
+        if answer in ("", "y", "yes"):
+            return True
+        if answer in ("n", "no"):
+            return False
+
+
+def open_tunnel(address):
+    """Let Tailscale send its address here, if the user agrees. Returns whether it does."""
+    state = tunnel.funnel_state(address)
+    if state == "open":
+        print(f"\nYour public address is {address}, from Tailscale.")
+        return True
+    if state == "other":
+        print(f"\nTailscale already uses {address} for something else, so it was left "
+              "alone.\n'tailscale funnel status' shows what.")
+        return False
+    if state is None:
+        print("\nTailscale didn't say whether Funnel is on.")
+        return False
+    if not yes(
+        f"Let Tailscale make this server reachable from the internet, at\n{address}? "
+        "Only apps you connect with your secret key can use it."
+    ):
+        return False
+    print("\nIf Tailscale shows a link, open it and approve Funnel. This then carries on.\n")
+    tunnel.open_funnel()
+    if tunnel.funnel_state(address) == "open":
+        return True
+    print("\nThat didn't work. Tailscale may have said why above.")
+    return False
+
+
+def choose_address():
+    """Get the server's public address. Returns None if the user doesn't want one."""
+    saved = saved_address()
+    if not saved and not yes(
+        "Set up a public address too, so apps on your phone or the web can connect?"
+    ):
+        return None
+    while True:
+        found = tunnel.tailscale_address()
+        if found and saved in (None, found):
+            if open_tunnel(found):
+                return found
+        elif found:
+            print(f"\nThis computer's Tailscale address is {found}.")
+        elif not saved:
+            print(
+                "\nThat needs a public address, which Tailscale gives you for free. "
+                "Install it from\nhttps://tailscale.com/download and sign in."
+            )
+        if saved:
+            question = f"Press Enter to keep {saved}, or paste another address: "
+        else:
+            question = ("Press Enter to try Tailscale again, paste an address from another "
+                        "tunnel, or type skip: ")
+        given = input(f"\n{question}").strip()
+        if not given and saved:
             return saved
+        if given.lower() == "skip" and not saved:
+            return None
         if address := read_address(given):
             return address
-        print("That won't work. It should look like https://your-pc.your-network.ts.net")
+        if given:
+            print("That won't work. It should look like https://your-pc.your-network.ts.net")
+
+
+def finish_setup(address):
+    """Once the server runs, check its address and say what to do with it."""
+    if not background.wait_until(
+        lambda: background.served_address() == address, background.START_SECONDS
+    ):
+        return  # The server has said why.
+    print(f"\nChecking {address}...")
+    if not background.wait_until(
+        lambda: background.served_address(address) == address, background.START_SECONDS
+    ):
+        print("It doesn't reach this server yet. A new address can take 10 minutes to work. "
+              "Leave the\nserver running, and run setup again to check.")
+        return
+    print("It reaches this server.")
+    print(f"\nReady. To connect an app, give it this URL, and enter your key on the page that "
+          f"opens:\n\n    {address}/mcp\n\nThe README has the steps for each app.")
+
+
+def run_setup():
+    if not chrome_installed():
+        sys.exit("Install Google Chrome from https://www.google.com/chrome, then run setup "
+                 "again.")
+    if SHELF_URL_FILE.exists():
+        print("You've already signed in to Goodreads. If that stopped working, run "
+              f"'{COMMAND} login'.")
+    else:
+        run_login()
+    address = choose_address()
+    if not address:
+        print("\nReady for apps on this computer. The README shows how to connect them. To add a "
+              "public address later, run setup again.")
+        return
+    change_setting("address", address)
+    if saved_key():
+        print(f"\nYou already have a key. '{COMMAND} key' shows it.")
+    else:
+        show_key(new=False)
+    in_background = background.available() and (
+        background.starts_at_sign_in()
+        or yes("Run the server in the background, and start it whenever you sign in to "
+               "Windows?")
+    )
+    if background.served_address() == address:
+        print("\nThe server is already running.")
+        if in_background:
+            background.start_at_sign_in(True)
+    elif in_background:
+        start_in_background(address)
+    else:
+        print(f"\nKeep this terminal open. Next time, '{COMMAND} serve' is enough.\n")
+        threading.Thread(
+            target=finish_setup, args=(address,), daemon=True
+        ).start()
+        serve(address)
+        return
+    finish_setup(address)
 
 
 def setup():
-    """Do whatever is left of signing in, making a key and starting the server."""
-    if SHELF_URL_FILE.exists():
-        print("You've already signed in to Goodreads. If that stopped working, run "
-              "'python server.py login'.")
-    else:
-        run_login()
-    address = ask_address()
-    if not address:
-        print("\nReady for Claude Code. The README shows how to connect it. To add your "
-              "phone later, run setup again.")
-        return
-    if saved_key():
-        print("\nYou already have a key. 'python server.py key' shows it.")
-    else:
-        show_key(new=False)
-    print(
-        "\nTo connect Claude, open https://claude.ai/customize/connectors in a browser, "
-        f"add a custom\nconnector with the URL {address}/mcp, and enter your key on the "
-        "page that opens.\nKeep this running while you use it. Next time, "
-        "'python server.py serve' is enough.\n"
-    )
-    serve(address)
+    """Do whatever is left of setting everything up, asking before each part."""
+    try:
+        run_setup()
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("\nStopped. Run setup again to carry on.")
 
 
 def show_key(new):
@@ -830,8 +972,7 @@ def show_key(new):
     if not key:
         key = make_key()
         print(
-            "This is a new key. Apps that used an older one are disconnected. If "
-            "'python server.py serve'\nis running, restart it."
+            "\nThis is a new key. Apps that used an older one are disconnected."
         )
     print(
         f"\n{key}\n\nEnter it on the sign-in page when you connect an app. Anyone who has "
@@ -857,7 +998,7 @@ def remove_app(number):
     address = saved_address()
     apps = connected_apps(address) if address else []
     if not 1 <= number <= len(apps):
-        sys.exit("There's no app with that number. 'python server.py apps' lists them.")
+        sys.exit(f"There's no app with that number. '{COMMAND} apps' lists them.")
     app = apps[number - 1]
     disconnect(app["id"])
     print(f"Disconnected {app['name']} ({app['place']}).")
@@ -921,7 +1062,7 @@ async def login():
     )
     CACHE_FILE.unlink(missing_ok=True)  # It may belong to another account.
     BOOKS_CACHE_FILE.unlink(missing_ok=True)
-    print("Signed in to Goodreads. To check it, run 'python server.py test'.")
+    print(f"Signed in to Goodreads. To check it, run '{COMMAND} test'.")
 
 
 def run_login():
@@ -931,7 +1072,7 @@ def run_login():
         sys.exit(f"FAILED: {error}")
 
 
-if __name__ == "__main__":
+def main():
     if sys.argv[1:] == ["setup"]:
         setup()
     elif sys.argv[1:] == ["login"]:
@@ -993,15 +1134,28 @@ if __name__ == "__main__":
         asyncio.run(try_covers([int(book_id) for book_id in sys.argv[2:]]))
     elif sys.argv[1:] in (["key"], ["key", "new"]):
         show_key(new=sys.argv[2:] == ["new"])
+    elif sys.argv[1:] == ["serve", "--background"]:
+        background.write_to_log()
+        serve(access_log=False)  # Strangers' requests could fill the disk.
+    elif sys.argv[1:] == ["background", "on"]:
+        background_on()
+    elif sys.argv[1:] == ["background", "off"]:
+        background_off()
     elif sys.argv[1:2] == ["serve"] and len(sys.argv) <= 3:
         serve(*sys.argv[2:])
     elif sys.argv[1:] == ["apps"]:
         show_apps()
     elif sys.argv[1:3] == ["apps", "remove"] and sys.argv[3:] and sys.argv[3].isdecimal():
         remove_app(int(sys.argv[3]))
+    elif sys.argv[1:] == ["help"]:
+        print(__doc__.replace("python server.py", COMMAND))
     elif len(sys.argv) > 1 and sys.argv[1] != "test":
-        sys.exit(__doc__)
+        sys.exit(__doc__.replace("python server.py", COMMAND))
     elif sys.argv[1:2] == ["test"]:
         asyncio.run(test())
     else:
         mcp.run()
+
+
+if __name__ == "__main__":
+    main()

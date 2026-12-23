@@ -26,7 +26,7 @@ BOOK_SECONDS = 7 * 24 * 60 * 60
 # change. Delete the folder to download them again.
 COVERS_DIR = PROFILE_DIR / "covers"
 
-# Only the user changes these, with the window command. No tool does.
+# Only the user's own commands change these. No tool does.
 SETTINGS_FILE = PROFILE_DIR / "settings.json"
 
 # What requests to the serve command must include. The key command makes it.
@@ -36,6 +36,12 @@ KEY_FILE = PROFILE_DIR / "serve_key.txt"
 # the tokens themselves.
 SIGNINS_FILE = PROFILE_DIR / "signins.json"
 SIGNINS_LOCK = PROFILE_DIR / "signins.lock"
+
+# What the serve command says when it runs in the background, since it last started.
+SERVE_LOG = PROFILE_DIR / "serve.log"
+
+# While this exists, a running serve command stops.
+STOP_FILE = PROFILE_DIR / "serve.stop"
 
 # Locked while Chrome is in use, so other copies of the server wait their turn.
 LOCK_FILE = PROFILE_DIR / "browser.lock"
