@@ -25,6 +25,27 @@ own account.
 - How long is Dune Messiah, and did any of my friends like it?
 - What do readers dislike about Dune?
 
+<table>
+  <tr>
+    <td align="center">
+      <a href="docs/reading-challenge.png"><img src="docs/reading-challenge.png" width="400" alt="Asked how many pages a day would finish this year's reading challenge, ChatGPT finds 3 books left and 8 days, adds up the pages remaining in three books being read, and answers 29 pages a day."></a>
+      <br><sub>Planning how to finish the Reading Challenge in ChatGPT</sub>
+    </td>
+    <td align="center" rowspan="2">
+      <a href="docs/phone.jpg"><img src="docs/phone.jpg" width="300" alt="In the ChatGPT phone app, the user asks for the 3 shortest books on their want to read list, then has Of Mice and Men moved to Currently Reading."></a>
+      <br><sub>Picking the next book in the ChatGPT phone app</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <a href="docs/finish-book.png"><img src="docs/finish-book.png" width="400" alt="Told 'I finished the Antidote today, rate it 3.5', Claude Code moves the book to the Read shelf with 3.5 stars and today as the finish date."></a>
+      <br><sub>Finishing and rating a book in Claude Code</sub>
+    </td>
+  </tr>
+</table>
+
+<sub>Click a picture to enlarge it. Each app lays out its answers in its own way.</sub>
+
 ## How it works
 
 The server is a normal Python program that runs on your computer and controls Chrome. It
