@@ -100,10 +100,11 @@ Then **close the terminal and open a new one**, so it can find uv.
 ### 2. Install the server
 
 ```
-uv tool install https://github.com/Akamoha/goodreads-mcp/archive/refs/heads/main.zip
+uv tool install https://github.com/Akamoha/goodreads-mcp/archive/refs/tags/v0.1.0.zip
 ```
 
-This adds the `goodreads-mcp` command. If uv warns that its folder isn't on your PATH, run
+This installs the [latest release](https://github.com/Akamoha/goodreads-mcp/releases/latest)
+and adds the `goodreads-mcp` command. If uv warns that its folder isn't on your PATH, run
 `uv tool update-shell`, then open a new terminal again.
 
 ### 3. Run setup
@@ -181,12 +182,12 @@ running. Claude Code doesn't need any of this.
 | `goodreads-mcp apps` | Lists the connected apps |
 | `goodreads-mcp apps remove 1` | Disconnects the first |
 
-**To update,** stop the server, install the latest version over the old one, and start it
-again. Close Claude Code first if you connected it, since it may be using the old files:
+**To update,** stop the server, install the latest release over the old one, and start it
+again. Copy the command from here each time, since the version in it changes. Close Claude Code first if you connected it, since it may be using the old files:
 
 ```
 goodreads-mcp background off
-uv tool install --reinstall https://github.com/Akamoha/goodreads-mcp/archive/refs/heads/main.zip
+uv tool install --reinstall https://github.com/Akamoha/goodreads-mcp/archive/refs/tags/v0.1.0.zip
 goodreads-mcp background on
 ```
 
